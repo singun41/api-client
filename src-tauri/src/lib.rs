@@ -1,0 +1,281 @@
+mod assertions;
+mod credentials;
+mod history;
+mod http_client;
+mod http_contract;
+mod request_setup;
+mod settings;
+mod workspace;
+
+use std::{collections::HashMap, sync::Mutex, time::Instant};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
+use tokio_util::sync::CancellationToken;
+
+use assertions::{Assertion, AssertionResult};
+use http_contract::{ErrorKind, HttpResponse, RequestDraft, RequestError};
+
+struct Execution {
+    token: CancellationToken,
+    started: bool,
+}
+
+#[derive(Default)]
+struct Executions(Mutex<HashMap<String, Execution>>);
+
+impl Executions {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Execution>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn create(&self, id: String) -> Result<(), RequestError> {
+        use std::collections::hash_map::Entry;
+        match self.lock().entry(id) {
+            Entry::Vacant(entry) => {
+                entry.insert(Execution {
+                    token: CancellationToken::new(),
+                    started: false,
+                });
+                Ok(())
+            }
+            Entry::Occupied(_) => Err(duplicate_execution()),
+        }
+    }
+
+    fn start(&self, id: &str) -> Result<RunningExecution<'_>, RequestError> {
+        let mut executions = self.lock();
+        let execution = executions.get_mut(id).ok_or_else(cancelled)?;
+        if execution.started {
+            return Err(duplicate_execution());
+        }
+        execution.started = true;
+        Ok(RunningExecution {
+            id: id.to_owned(),
+            token: execution.token.clone(),
+            owner: self,
+        })
+    }
+
+    fn cancel(&self, id: &str) {
+        let mut executions = self.lock();
+        if let Some(execution) = executions.get(id) {
+            if execution.started {
+                execution.token.cancel();
+            } else {
+                executions.remove(id);
+            }
+        }
+    }
+}
+
+struct RunningExecution<'a> {
+    id: String,
+    token: CancellationToken,
+    owner: &'a Executions,
+}
+
+impl Drop for RunningExecution<'_> {
+    fn drop(&mut self) {
+        self.owner.lock().remove(&self.id);
+    }
+}
+
+fn cancelled() -> RequestError {
+    RequestError::new(ErrorKind::Cancelled, "요청을 취소했습니다.")
+}
+
+fn duplicate_execution() -> RequestError {
+    RequestError::new(ErrorKind::Input, "이미 사용 중인 실행 식별자입니다.")
+}
+
+#[tauri::command]
+fn create_execution(
+    execution_id: String,
+    executions: State<'_, Executions>,
+) -> Result<(), RequestError> {
+    executions.create(execution_id)
+}
+
+#[tauri::command]
+async fn send_request(
+    execution_id: String,
+    input: RunInput,
+    app: AppHandle,
+    client: State<'_, reqwest::Client>,
+    executions: State<'_, Executions>,
+) -> Result<RequestRun, RequestError> {
+    let execution = executions.start(&execution_id)?;
+    let RunInput {
+        mut request,
+        tests,
+        environment_id,
+        request_id,
+    } = input;
+    let started = Instant::now();
+    let started_at_ms = history::timestamp();
+    let method = request.method.as_method().to_string();
+    let path = workspace::db_path(&app).ok();
+    let prepare_path = path.clone();
+    let credentials = credentials::SystemCredentialStore::new(&app.config().identifier);
+    let preparation = tauri::async_runtime::spawn_blocking(move || {
+        let mut host = None;
+        let outcome = (|| {
+            if let Some(id) = environment_id {
+                let path = prepare_path.as_deref().ok_or_else(storage_unavailable)?;
+                let mut db = workspace::connect(path).map_err(|_| storage_unavailable())?;
+                let tx = db.transaction().map_err(|_| storage_unavailable())?;
+                request_setup::setup(&mut request, Some((&tx, id)), &credentials, &mut host)?;
+            } else {
+                request_setup::setup(&mut request, None, &credentials, &mut host)?;
+            }
+            Ok(request)
+        })();
+        (host, outcome)
+    });
+    let (host, request) = match execution.token.run_until_cancelled(preparation).await {
+        Some(Ok(prepared)) => prepared,
+        Some(Err(_)) => (None, Err(storage_unavailable())),
+        None => (None, Err(cancelled())),
+    };
+    let outcome = match request {
+        Ok(request) => execution
+            .token
+            .run_until_cancelled(http_client::execute(&client, request))
+            .await
+            .unwrap_or_else(|| Err(cancelled())),
+        Err(error) => Err(error),
+    };
+    let elapsed_ms = outcome.as_ref().map_or_else(
+        |_| started.elapsed().as_millis() as u64,
+        |response| response.elapsed_ms,
+    );
+    let (outcome, history_saved) = tauri::async_runtime::spawn_blocking(move || {
+        let history_saved = path.is_some_and(|path| {
+            history::record(
+                &path,
+                history::ExecutionMetadata {
+                    request_id,
+                    started_at_ms,
+                    method,
+                    host,
+                    elapsed_ms,
+                },
+                outcome.as_ref(),
+            )
+            .is_ok()
+        });
+        (outcome, history_saved)
+    })
+    .await
+    .map_err(|_| storage_unavailable())?;
+    let tests = assertions::evaluate(tests, outcome.as_ref().ok());
+    Ok(match outcome {
+        Ok(response) => RequestRun::Response {
+            response,
+            tests,
+            history_saved,
+        },
+        Err(error) => RequestRun::Failure {
+            error,
+            tests,
+            history_saved,
+        },
+    })
+}
+
+fn storage_unavailable() -> RequestError {
+    RequestError::new(
+        ErrorKind::Credential,
+        "로컬 저장소에 접근할 수 없습니다. 환경 설정을 확인하세요.",
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunInput {
+    request: RequestDraft,
+    tests: Vec<Assertion>,
+    environment_id: Option<i64>,
+    request_id: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum RequestRun {
+    Response {
+        response: HttpResponse,
+        tests: Vec<AssertionResult>,
+        history_saved: bool,
+    },
+    Failure {
+        error: RequestError,
+        tests: Vec<AssertionResult>,
+        history_saved: bool,
+    },
+}
+
+#[tauri::command]
+fn cancel_request(execution_id: String, executions: State<'_, Executions>) {
+    executions.cancel(&execution_id);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(http_client::new_client().expect("failed to initialize the HTTP client"))
+        .manage(Executions::default())
+        .invoke_handler(tauri::generate_handler![
+            create_execution,
+            send_request,
+            cancel_request,
+            workspace::load_workspace,
+            workspace::exchange::export_exchange,
+            workspace::exchange::import_exchange,
+            workspace::change_workspace,
+            settings::load_settings,
+            settings::change_settings,
+            history::load_history,
+            history::delete_history,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_before_start_prevents_sending() {
+        let executions = Executions::default();
+        executions.create("first".into()).unwrap();
+        executions.cancel("first");
+        assert!(
+            matches!(executions.start("first"), Err(error) if error.kind == ErrorKind::Cancelled)
+        );
+    }
+
+    #[test]
+    fn cancellation_and_cleanup_cannot_change_a_different_execution() {
+        let executions = Executions::default();
+        executions.create("first".into()).unwrap();
+        let first = executions.start("first").unwrap();
+        assert!(executions.start("first").is_err());
+        executions.cancel("first");
+
+        executions.create("second".into()).unwrap();
+        let second = executions.start("second").unwrap();
+        assert!(first.token.is_cancelled());
+        drop(first);
+        assert!(!executions.lock().contains_key("first"));
+        assert!(!second.token.is_cancelled());
+    }
+}

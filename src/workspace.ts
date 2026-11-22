@@ -1,0 +1,87 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Assertion } from "./assertions";
+import type { RequestDraft } from "./http";
+
+export interface Definition {
+  request: RequestDraft;
+  tests: Assertion[];
+}
+
+export interface WorkspaceItem {
+  id: number;
+  parentId: number | null;
+  kind: "collection" | "folder" | "request";
+  name: string;
+  revision: number;
+  definition: Definition | null;
+}
+
+type Mutation =
+  | { kind: "createCollection"; name: string }
+  | { kind: "createFolder"; name: string; parentId: number }
+  | { kind: "rename"; id: number; name: string }
+  | { kind: "saveNew"; parentId: number; name: string; definition: Definition }
+  | { kind: "updateRequest"; id: number; revision: number; name: string; definition: Definition }
+  | { kind: "duplicate"; id: number }
+  | { kind: "move"; id: number; parentId: number }
+  | { kind: "reorder"; id: number; direction: "up" | "down" }
+  | { kind: "delete"; id: number; descendants: number[] };
+
+interface MutationResult {
+  affectedId: number | null;
+  items: WorkspaceItem[];
+}
+
+function message(error: unknown) {
+  return typeof error === "string" ? error : "컬렉션 저장소에 연결하지 못했습니다.";
+}
+
+export function useWorkspace() {
+  const [items, setItems] = useState<WorkspaceItem[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef(false);
+
+  const reload = useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      setItems(await invoke<WorkspaceItem[]>("load_workspace"));
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => { void reload(); }, [reload]);
+
+  async function change(change: Mutation) {
+    if (inFlight.current) return null;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await invoke<MutationResult>("change_workspace", { change });
+      setItems(result.items);
+      return result;
+    } catch (error) {
+      setError(message(error));
+      return null;
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  return { items, busy, error, reload, change };
+}
+
+export function storageLabel(item: WorkspaceItem, items: WorkspaceItem[]) {
+  const collection = items.find(({ id }) => id === item.parentId);
+  return collection ? collection.name + " / " + item.name : item.name;
+}
