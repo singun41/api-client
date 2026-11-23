@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
+import packageInfo from "../package.json";
 import { AssertionEditor, AssertionResults } from "./AssertionEditor";
 import { unavailableAssertions, type Assertion, type AssertionResult } from "./assertions";
 import { AuthEditor } from "./AuthEditor";
+import { CurlPreviewDialog } from "./CurlPreviewDialog";
 import { ExchangeDialog } from "./ExchangeDialog";
 import { Dropdown } from "./Dropdown";
 import { EnvironmentDialog } from "./EnvironmentDialog";
@@ -24,6 +26,7 @@ import {
   type HttpResponse,
   type RequestBody,
   type RequestError,
+  type RequestField,
 } from "./http";
 import "./App.css";
 
@@ -52,16 +55,53 @@ function clampRequestShare(share: number) {
   return Math.min(maxRequestShare, Math.max(minRequestShare, share));
 }
 
-type Result =
-  | { state: "idle" | "pending" }
-  | { state: "cancelled"; tests: AssertionResult[] }
-  | { state: "error"; error: RequestError; tests: AssertionResult[] }
-  | { state: "success"; executionId: string; response: HttpResponse; tests: AssertionResult[] };
-
-const blankDefinition: Definition = {
-  request: { method: "GET", url: "", query: [], headers: [], body: { kind: "none" }, auth: { kind: "none" } },
-  tests: [],
+type ResponseResult = {
+  state: "success";
+  executionId: string;
+  response: HttpResponse;
+  tests: AssertionResult[];
+  historyWarning: boolean;
 };
+
+type ExecutionState =
+  | { state: "pending" }
+  | { state: "cancelled"; tests: AssertionResult[]; historyWarning: boolean }
+  | { state: "error"; error: RequestError; tests: AssertionResult[]; historyWarning: boolean };
+
+const idleResult = { state: "idle" } as const;
+
+interface EditorContents {
+  requestName: string;
+  method: HttpMethod;
+  url: string;
+  query: EditableField[];
+  headers: EditableField[];
+  form: EditableField[];
+  bodyKind: BodyKind;
+  bodyText: { json: string; text: string };
+  auth: AuthConfig;
+  tests: Assertion[];
+  editor: Editor;
+  destinationId: number | null;
+}
+
+type OpenedRequest = { id: number; revision: number; snapshot: string };
+type Draft = { id: string; contents: EditorContents };
+type RequestKey = number | string | null;
+
+const blankEditor: EditorContents = {
+  requestName: "", method: "GET", url: "", query: [], headers: [], form: [],
+  bodyKind: "none", bodyText: { json: "", text: "" }, auth: { kind: "none" },
+  tests: [], editor: "query", destinationId: null,
+};
+
+const defaultUserAgent: RequestField = {
+  name: "User-Agent", value: packageInfo.name + "/" + packageInfo.version, enabled: true,
+};
+
+function isUserAgent({ name }: RequestField) {
+  return name.toLowerCase() === "user-agent";
+}
 
 function signature(name: string, definition: Definition) {
   // Compare the editor's fields in their schema order, independent of IPC object key order.
@@ -88,6 +128,31 @@ function fieldsForRequest(rows: EditableField[]) {
   return rows.map(({ id, ...field }) => field);
 }
 
+function editorDefinition({ method, url, query, headers, form, bodyKind, bodyText, auth, tests }: EditorContents): Definition {
+  let body: RequestBody = { kind: "none" };
+  if (bodyKind === "form") body = { kind: "form", fields: fieldsForRequest(form) };
+  if (bodyKind === "json" || bodyKind === "text") body = { kind: bodyKind, text: bodyText[bodyKind] };
+  return { request: { method, url, query: fieldsForRequest(query), headers: fieldsForRequest(headers), body, auth }, tests };
+}
+
+function loadEditor({ request, tests }: Definition, requestName: string, destinationId: number | null): EditorContents {
+  const split = splitUrlQuery(request.url);
+  return {
+    requestName, destinationId, tests, editor: "query",
+    method: request.method, auth: request.auth, url: split?.url ?? request.url,
+    query: [...(split?.query ?? []), ...request.query].map(toEditableField),
+    headers: request.headers.map(toEditableField),
+    form: request.body.kind === "form" ? request.body.fields.map(toEditableField) : [],
+    bodyKind: request.body.kind,
+    bodyText: {
+      json: request.body.kind === "json" ? request.body.text : "",
+      text: request.body.kind === "text" ? request.body.text : "",
+    },
+  };
+}
+
+const blankSignature = signature("", editorDefinition(blankEditor));
+
 function cancelExecution(executionId: string) {
   void cancelRequest(executionId).catch(() => {
     // A closing webview can no longer receive the cancellation acknowledgement.
@@ -95,44 +160,37 @@ function cancelExecution(executionId: string) {
 }
 
 function App() {
-  const [method, setMethod] = useState<HttpMethod>("GET");
-  const [url, setUrl] = useState("");
-  const [query, setQuery] = useState<EditableField[]>([]);
-  const [headers, setHeaders] = useState<EditableField[]>([]);
-  const [form, setForm] = useState<EditableField[]>([]);
-  const [bodyKind, setBodyKind] = useState<BodyKind>("none");
-  const [bodyText, setBodyText] = useState({ json: "", text: "" });
-  const [auth, setAuth] = useState<AuthConfig>({ kind: "none" });
-  const [tests, setTests] = useState<Assertion[]>([]);
-  const [editor, setEditor] = useState<Editor>("query");
-  const [result, setResult] = useState<Result>({ state: "idle" });
+  const [contents, setContents] = useState(blankEditor);
+  const { method, url, query, headers, form, bodyKind, bodyText, auth, tests, editor, requestName, destinationId } = contents;
+  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const nextDraftId = useRef(1);
+  const [executionState, setExecutionState] = useState<ExecutionState | null>(null);
+  const [responses, setResponses] = useState(() => new Map<RequestKey, ResponseResult>());
   const [requestShare, setRequestShare] = useState(50);
   const splitterDrag = useRef<{ startX: number; startShare: number; paneWidth: number } | null>(null);
-  const activeExecution = useRef<{ id: string; tests: Assertion[] } | null>(null);
+  const activeExecution = useRef<{ id: string; responseKey: RequestKey; tests: Assertion[] } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const responseHeadingRef = useRef<HTMLHeadingElement>(null);
+  const curlButtonRef = useRef<HTMLButtonElement>(null);
 
   const workspace = useWorkspace();
   const preferences = usePreferences();
-  const [utility, setUtility] = useState<"environment" | "history" | "exchange" | null>(null);
-  const [historyWarning, setHistoryWarning] = useState(false);
+  const [utility, setUtility] = useState<"environment" | "history" | "exchange" | "curl" | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [opened, setOpened] = useState<{ id: number; revision: number; snapshot: string } | null>(null);
-  const [requestName, setRequestName] = useState("");
-  const [destinationId, setDestinationId] = useState<number | null>(null);
+  const [opened, setOpened] = useState<OpenedRequest | null>(null);
   const [saveError, setSaveError] = useState("");
   const [navigation, setNavigation] = useState<(() => void) | null>(null);
 
-  const definition = useMemo<Definition>(() => {
-    let body: RequestBody = { kind: "none" };
-    if (bodyKind === "form") body = { kind: "form", fields: fieldsForRequest(form) };
-    if (bodyKind === "json" || bodyKind === "text") body = { kind: bodyKind, text: bodyText[bodyKind] };
-    return {
-      request: { method, url, query: fieldsForRequest(query), headers: fieldsForRequest(headers), body, auth },
-      tests,
-    };
-  }, [auth, bodyKind, bodyText, form, headers, method, query, tests, url]);
+  const definition = useMemo(() => editorDefinition(contents), [contents]);
+  const requestForUse = useMemo(() => {
+    const { request } = definition;
+    return request.headers.some(isUserAgent) ? request : { ...request, headers: [...request.headers, defaultUserAgent] };
+  }, [definition]);
+  const storedUserAgent = headers.find((header) => header.enabled && isUserAgent(header)) ?? headers.find(isUserAgent);
+  const userAgent = storedUserAgent ?? defaultUserAgent;
   const currentSignature = useMemo(() => signature(requestName, definition), [requestName, definition]);
-  const dirty = currentSignature !== (opened?.snapshot ?? signature("", blankDefinition));
+  const dirty = currentSignature !== (opened?.snapshot ?? blankSignature);
   const destinations = workspace.items.filter(({ kind }) => kind !== "request");
   const selected = workspace.items.find(({ id }) => id === selectedId);
   const saved = workspace.items.find(({ id }) => id === opened?.id);
@@ -142,6 +200,8 @@ function App() {
     ?? destinations.find(({ id }) => id === suggestedDestination)
     ?? destinations[0];
 
+  const responseKey = opened?.id ?? draftId;
+  const result = executionState ?? responses.get(responseKey) ?? idleResult;
   const error = result.state === "error" ? result.error : undefined;
   const inputError = error?.kind === "input" ? error : undefined;
 
@@ -160,7 +220,50 @@ function App() {
   }, [inputError]);
 
   function clearInputError() {
-    if (inputError) setResult({ state: "idle" });
+    if (inputError) setExecutionState(null);
+  }
+
+  function clearResponses(ids: RequestKey[]) {
+    setResponses((current) => {
+      if (!ids.some((id) => current.has(id))) return current;
+      const next = new Map(current);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  }
+
+  function moveResponse(from: RequestKey, to: RequestKey) {
+    setResponses((current) => {
+      const response = current.get(from);
+      if (!response) return current;
+      const next = new Map(current);
+      next.delete(from);
+      next.set(to, response);
+      return next;
+    });
+  }
+
+  function handleClearResponse() {
+    clearResponses([responseKey]);
+    responseHeadingRef.current?.focus();
+  }
+
+  function updateEditor(change: Partial<EditorContents>) {
+    setContents((current) => ({ ...current, ...change }));
+  }
+
+  function updateUserAgent(change: Partial<Pick<RequestField, "enabled" | "value">>) {
+    if (!storedUserAgent) {
+      updateEditor({ headers: [...headers, toEditableField({ ...defaultUserAgent, ...change })] });
+    } else {
+      const next = headers.map((header) => {
+        if (header.id === storedUserAgent.id) return { ...header, ...change };
+        if (change.enabled === false && header.enabled && isUserAgent(header)) return { ...header, enabled: false };
+        return header;
+      });
+      updateEditor({ headers: next });
+    }
+    clearInputError();
   }
 
   function handleUrlPaste(event: ClipboardEvent<HTMLInputElement>) {
@@ -168,46 +271,74 @@ function App() {
     if (!pasted) return;
 
     event.preventDefault();
-    setUrl(pasted.url);
-    setQuery(pasted.query.map(toEditableField));
-    setEditor("query");
+    updateEditor({ url: pasted.url, query: pasted.query.map(toEditableField), editor: "query" });
     clearInputError();
   }
 
-  function setEditorRequest(item?: WorkspaceItem, source = item?.definition ?? blankDefinition) {
+  function openEditor(next = blankEditor, saved: OpenedRequest | null = null, nextDraftId: string | null = null) {
     const previous = activeExecution.current;
     activeExecution.current = null;
     if (previous) cancelExecution(previous.id);
-    const { request: storedRequest, tests } = source;
-    const split = splitUrlQuery(storedRequest.url);
-    const request = split
-      ? { ...storedRequest, url: split.url, query: [...split.query, ...storedRequest.query] }
-      : storedRequest;
-    setMethod(request.method);
-    setUrl(request.url);
-    setQuery(request.query.map(toEditableField));
-    setHeaders(request.headers.map(toEditableField));
-    setForm(request.body.kind === "form" ? request.body.fields.map(toEditableField) : []);
-    setBodyKind(request.body.kind);
-    setAuth(request.auth);
-    setBodyText({
-      json: request.body.kind === "json" ? request.body.text : "",
-      text: request.body.kind === "text" ? request.body.text : "",
-    });
-    setTests(tests);
-    setRequestName(item?.name ?? "");
-    setOpened(item ? { id: item.id, revision: item.revision, snapshot: signature(item.name, { request, tests }) } : null);
-    setDestinationId(item?.parentId ?? null);
-    setResult({ state: "idle" });
-    setEditor("query");
+    setContents(next);
+    setOpened(saved);
+    setDraftId(nextDraftId);
+    setSelectedId(saved?.id ?? null);
+    setExecutionState(null);
     setSaveError("");
-    setHistoryWarning(false);
+  }
+
+  function addDraft(draftContents: EditorContents) {
+    const id = String(nextDraftId.current++);
+    setDrafts((current) => [...current, { id, contents: draftContents }]);
+    return id;
+  }
+
+  function rememberDraft() {
+    if (opened) return;
+    const snapshot = { ...contents, destinationId: destination?.id ?? destinationId };
+    if (draftId !== null) {
+      setDrafts((current) => current.map((draft) => draft.id === draftId ? { ...draft, contents: snapshot } : draft));
+    } else if (dirty || form.length > 0 || bodyText.json || bodyText.text || responses.has(null)) {
+      moveResponse(null, addDraft(snapshot));
+    }
   }
 
   function goTo(next: () => void) {
     if (workspace.busy) return;
-    if (dirty) setNavigation(() => next);
-    else next();
+    if (opened && dirty) {
+      setNavigation(() => next);
+      return;
+    }
+    rememberDraft();
+    next();
+  }
+
+  function openSavedRequest(item: WorkspaceItem) {
+    const stored = item.definition;
+    if (!stored) return;
+    goTo(() => {
+      const next = loadEditor(stored, item.name, item.parentId);
+      openEditor(next, { id: item.id, revision: item.revision, snapshot: signature(item.name, editorDefinition(next)) });
+    });
+  }
+
+  function startDraft(next: EditorContents) {
+    openEditor(next, null, addDraft(next));
+  }
+
+  function openDraft(id: string) {
+    if (draftId === id) {
+      setSelectedId(null);
+      return;
+    }
+    const draft = drafts.find((candidate) => candidate.id === id);
+    if (draft) goTo(() => openEditor(draft.contents, null, id));
+  }
+
+  function removeDraft(id: string) {
+    setDrafts((current) => current.filter((draft) => draft.id !== id));
+    clearResponses([id]);
+    if (draftId === id) openEditor();
   }
 
   async function saveEditor() {
@@ -230,19 +361,26 @@ function App() {
       });
     const item = result?.items.find(({ id }) => id === result.affectedId);
     if (!item?.definition) return;
+    if (!opened) {
+      const execution = activeExecution.current;
+      if (execution?.responseKey === responseKey) execution.responseKey = item.id;
+      moveResponse(responseKey, item.id);
+      setDrafts((current) => current.filter((draft) => draft.id !== draftId));
+      setDraftId(null);
+    }
     setOpened({ id: item.id, revision: item.revision, snapshot: signature(item.name, item.definition) });
-    setRequestName((name) => name === requestName ? item.name : name);
+    setContents((current) => current.requestName === requestName ? { ...current, requestName: item.name } : current);
     setSelectedId(item.id);
   }
 
-  function showFailure(error: RequestError, tests: AssertionResult[]) {
+  function showFailure(error: RequestError, tests: AssertionResult[], historyWarning = false) {
     if (error.kind === "cancelled") {
-      setResult({ state: "cancelled", tests });
+      setExecutionState({ state: "cancelled", tests, historyWarning });
       return;
     }
     const field = error.field?.split(".")[0];
-    if (field === "query" || field === "headers" || field === "body" || field === "auth") setEditor(field);
-    setResult({ state: "error", error, tests });
+    if (field === "query" || field === "headers" || field === "body" || field === "auth") updateEditor({ editor: field });
+    setExecutionState({ state: "error", error, tests, historyWarning });
   }
 
   async function handleSend(event: FormEvent<HTMLFormElement>) {
@@ -250,9 +388,8 @@ function App() {
     if (activeExecution.current || preferences.busy) return;
 
     const executionId = crypto.getRandomValues(new Uint32Array(4)).join("-");
-    activeExecution.current = { id: executionId, tests: definition.tests };
-    setResult({ state: "pending" });
-    setHistoryWarning(false);
+    activeExecution.current = { id: executionId, responseKey, tests: definition.tests };
+    setExecutionState({ state: "pending" });
 
     try {
       await createExecution(executionId);
@@ -261,16 +398,21 @@ function App() {
         return;
       }
       const run = await sendRequest(executionId, {
-        request: definition.request, tests: definition.tests,
+        request: requestForUse, tests: definition.tests,
         environmentId: preferences.settings.activeEnvironmentId,
         requestId: dirty ? null : opened?.id ?? null,
       });
-      if (activeExecution.current?.id !== executionId) return;
-      setHistoryWarning(!run.historySaved);
+      const execution = activeExecution.current;
+      if (execution?.id !== executionId) return;
       if (run.kind === "response") {
-        setResult({ state: "success", executionId, response: run.response, tests: run.tests });
+        const key = execution.responseKey;
+        const response: ResponseResult = {
+          state: "success", executionId, response: run.response, tests: run.tests, historyWarning: !run.historySaved,
+        };
+        setResponses((current) => new Map(current).set(key, response));
+        setExecutionState(null);
       } else {
-        showFailure(run.error, run.tests);
+        showFailure(run.error, run.tests, !run.historySaved);
       }
     } catch (cause) {
       cancelExecution(executionId);
@@ -286,7 +428,7 @@ function App() {
     const execution = activeExecution.current;
     if (!execution) return;
     activeExecution.current = null;
-    setResult({ state: "cancelled", tests: unavailableAssertions(execution.tests) });
+    setExecutionState({ state: "cancelled", tests: unavailableAssertions(execution.tests), historyWarning: false });
     cancelExecution(execution.id);
   }
 
@@ -341,9 +483,9 @@ function App() {
             onChange={(id) => {
               void preferences.sync({ kind: "setActive", id: id === "" ? null : id }).then((settings) => {
                 if (settings) {
-                  setResult((current) => current.state === "error" && (
+                  setExecutionState((current) => current?.state === "error" && (
                     current.error.kind === "input" || current.error.kind === "credential"
-                  ) ? { state: "idle" } : current);
+                  ) ? null : current);
                 }
               });
             }}
@@ -371,20 +513,27 @@ function App() {
       <div className="workspace-main">
         <WorkspaceSidebar
           workspace={workspace}
+          drafts={drafts.map((draft) => {
+            const current = draft.id === draftId ? contents : draft.contents;
+            return { id: draft.id, name: current.requestName.trim() || "새 요청 " + draft.id, method: current.method };
+          })}
+          selectedDraftId={selectedId === null ? draftId : null}
           selectedId={selectedId}
           openedId={opened?.id ?? null}
           dirty={dirty}
           onSelectId={setSelectedId}
-          onNew={() => goTo(() => setEditorRequest())}
+          onOpenDraft={openDraft}
+          onRemoveDraft={removeDraft}
           onSelect={(item) => {
             if (item.kind !== "request" || (item.id === opened?.id && item.revision === opened.revision)) {
               setSelectedId(item.id);
               return;
             }
-            goTo(() => { setEditorRequest(item); setSelectedId(item.id); });
+            openSavedRequest(item);
           }}
           onRemoved={(ids) => {
-            if (opened && ids.includes(opened.id)) setEditorRequest();
+            clearResponses(ids);
+            if (opened && ids.includes(opened.id)) openEditor();
           }}
         />
         <div className="workspace-content" style={{
@@ -398,7 +547,7 @@ function App() {
                 <input
                   value={requestName}
                   placeholder="예: 사용자 조회"
-                  onChange={(event) => { setRequestName(event.target.value); setSaveError(""); }}
+                  onChange={(event) => { updateEditor({ requestName: event.target.value }); setSaveError(""); }}
                 />
               </label>
               {opened ? (
@@ -411,13 +560,19 @@ function App() {
                     placeholder="컬렉션 선택"
                     value={destination?.id}
                     options={destinations.map((item) => ({ value: item.id, label: storageLabel(item, workspace.items) }))}
-                    onChange={(id) => { setDestinationId(id); setSaveError(""); clearInputError(); }}
+                    onChange={(id) => { updateEditor({ destinationId: id }); setSaveError(""); clearInputError(); }}
                   />
                 </div>
               )}
               <div className="save-controls">
-                <button className="button secondary-button" disabled={workspace.busy} type="button" onClick={() => { void saveEditor(); }}>요청 저장</button>
-                <span role="status">{dirty ? "미저장 변경" : opened ? "저장됨" : ""}</span>
+                <div className="request-storage-actions">
+                  <button className="button subtle-button" disabled={workspace.busy} type="button"
+                    onClick={() => goTo(() => startDraft({ ...blankEditor, destinationId: suggestedDestination ?? destination?.id ?? null }))}>
+                    새 요청
+                  </button>
+                  <button className="button secondary-button" disabled={workspace.busy} type="button" onClick={() => { void saveEditor(); }}>요청 저장</button>
+                </div>
+                <span role="status">{draftId ? "임시 요청" : dirty ? "미저장 변경" : opened ? "저장됨" : ""}</span>
               </div>
               {saveError && <p className="danger-text" role="alert">{saveError}</p>}
             </div>
@@ -427,7 +582,8 @@ function App() {
                 label="HTTP 메서드"
                 value={method}
                 options={methods.map((method) => ({ value: method, label: method }))}
-                onChange={(method) => { setMethod(method); clearInputError(); }}
+                renderLabel={({ value, label }) => <span data-http-method={value}>{label}</span>}
+                onChange={(method) => { updateEditor({ method }); clearInputError(); }}
               />
               <input
                 className="url-input"
@@ -440,7 +596,7 @@ function App() {
                 aria-describedby={inputError?.field === "url" ? "request-error" : undefined}
                 placeholder="https://api.example.com/resource"
                 value={url}
-                onChange={(event) => setUrl(event.target.value)}
+                onChange={(event) => updateEditor({ url: event.target.value })}
                 onPaste={handleUrlPaste}
               />
               {pending ? (
@@ -455,25 +611,41 @@ function App() {
             {inputError && <p id="request-error" className="input-error" role="alert">{inputError.message}</p>}
 
             <section id="request-pane" className="pane request-pane" aria-labelledby="request-heading">
-              <div className="pane-heading"><h2 id="request-heading">요청</h2></div>
+              <div className="pane-heading">
+                <h2 id="request-heading">요청</h2>
+                <button ref={curlButtonRef} className="button subtle-button" type="button" aria-haspopup="dialog" disabled={!url.trim()}
+                  onClick={() => setUtility("curl")}>cURL</button>
+              </div>
               <div className="pane-tabs" aria-label="요청 편집 항목" role="group">
                 {editors.map(({ id, label }) => (
-                  <button key={id} type="button" aria-pressed={editor === id} onClick={() => setEditor(id)}>
+                  <button key={id} type="button" aria-pressed={editor === id} onClick={() => updateEditor({ editor: id })}>
                     {label}
                   </button>
                 ))}
               </div>
               <div className="pane-body editor-body">
                 {editor === "query" && (
-                  <RequestFields
-                    label="쿼리 파라미터" prefix="query" rows={query}
-                    onChange={(rows) => { setQuery(rows); clearInputError(); }} errorField={inputError?.field}
-                  />
+                  <>
+                    <div className="field-row user-agent-field" role="group" aria-label="User-Agent 헤더" data-inactive={!userAgent.enabled}>
+                      <input id="user-agent-enabled" type="checkbox" checked={userAgent.enabled} aria-label="User-Agent 헤더 사용"
+                        onChange={(event) => {
+                          const enabled = event.target.checked;
+                          updateUserAgent(enabled && !userAgent.value ? { enabled, value: defaultUserAgent.value } : { enabled });
+                        }} />
+                      <label htmlFor="user-agent-enabled"><code>User-Agent</code> <span className="muted">헤더</span></label>
+                      <input aria-label="User-Agent 헤더 값" value={userAgent.value} spellCheck={false} autoCapitalize="none"
+                        onChange={(event) => updateUserAgent({ value: event.target.value })} />
+                    </div>
+                    <RequestFields
+                      label="쿼리 파라미터" prefix="query" rows={query}
+                      onChange={(query) => { updateEditor({ query }); clearInputError(); }} errorField={inputError?.field}
+                    />
+                  </>
                 )}
                 {editor === "headers" && (
                   <RequestFields
                     label="요청 헤더" prefix="headers" rows={headers}
-                    onChange={(rows) => { setHeaders(rows); clearInputError(); }} errorField={inputError?.field}
+                    onChange={(headers) => { updateEditor({ headers }); clearInputError(); }} errorField={inputError?.field}
                   />
                 )}
                 {editor === "body" && (
@@ -484,14 +656,14 @@ function App() {
                         label="본문 형식"
                         value={bodyKind}
                         options={bodyTypes.map(({ id, label }) => ({ value: id, label }))}
-                        onChange={(kind) => { setBodyKind(kind); clearInputError(); }}
+                        onChange={(bodyKind) => { updateEditor({ bodyKind }); clearInputError(); }}
                       />
                     </div>
                     {bodyKind === "none" && <p className="muted">보낼 본문이 없습니다.</p>}
                     {bodyKind === "form" && (
                       <RequestFields
                         label="폼 필드" prefix="body.fields" rows={form}
-                        onChange={(rows) => { setForm(rows); clearInputError(); }} errorField={inputError?.field}
+                        onChange={(form) => { updateEditor({ form }); clearInputError(); }} errorField={inputError?.field}
                       />
                     )}
                     {(bodyKind === "json" || bodyKind === "text") && (
@@ -503,13 +675,13 @@ function App() {
                         spellCheck={false}
                         placeholder={bodyKind === "json" ? '{"name": "example"}' : "보낼 텍스트"}
                         value={bodyText[bodyKind]}
-                        onChange={(event) => setBodyText({ ...bodyText, [bodyKind]: event.target.value })}
+                        onChange={(event) => updateEditor({ bodyText: { ...bodyText, [bodyKind]: event.target.value } })}
                       />
                     )}
                   </>
                 )}
-                {editor === "auth" && <AuthEditor value={auth} onChange={(auth) => { setAuth(auth); clearInputError(); }} invalid={inputError?.field === "auth"} />}
-                {editor === "tests" && <AssertionEditor tests={tests} onChange={(tests) => { setTests(tests); clearInputError(); }} />}
+                {editor === "auth" && <AuthEditor value={auth} onChange={(auth) => { updateEditor({ auth }); clearInputError(); }} invalid={inputError?.field === "auth"} />}
+                {editor === "tests" && <AssertionEditor tests={tests} onChange={(tests) => { updateEditor({ tests }); clearInputError(); }} />}
               </div>
             </section>
           </form>
@@ -532,7 +704,7 @@ function App() {
 
           <section className="pane response-pane" aria-labelledby="response-heading">
             <div className="pane-heading">
-              <h2 id="response-heading">응답</h2>
+              <h2 id="response-heading" ref={responseHeadingRef} tabIndex={-1}>응답</h2>
               <div role="status" aria-live="polite">
                 {result.state === "success" && (
                   <div className="response-meta">
@@ -545,9 +717,9 @@ function App() {
                 )}
               </div>
             </div>
-            {historyWarning && <p className="body-note" role="alert">실행 이력을 저장하지 못했습니다.</p>}
+            {"historyWarning" in result && result.historyWarning && <p className="body-note" role="alert">실행 이력을 저장하지 못했습니다.</p>}
             {result.state === "success" ? (
-              <ResponsePanel key={result.executionId} response={result.response} tests={result.tests} />
+              <ResponsePanel key={result.executionId} response={result.response} tests={result.tests} onClear={handleClearResponse} />
             ) : (
               <>
                 <div className="empty-response">
@@ -565,12 +737,16 @@ function App() {
           </section>
         </div>
       </div>
-      {utility === "exchange" && <ExchangeDialog request={definition.request} environments={preferences.settings.environments}
+      {utility === "curl" && <CurlPreviewDialog request={requestForUse} onDismiss={() => {
+        setUtility(null);
+        requestAnimationFrame(() => curlButtonRef.current?.focus({ preventScroll: true }));
+      }} />}
+      {utility === "exchange" && <ExchangeDialog request={requestForUse} environments={preferences.settings.environments}
         activeId={preferences.settings.activeEnvironmentId} onDismiss={() => setUtility(null)}
         onReload={async () => { await Promise.all([workspace.reload(), preferences.sync()]); }}
         onImport={request => {
           setUtility(null);
-          goTo(() => { setEditorRequest(undefined, { request, tests: [] }); setSelectedId(null); });
+          goTo(() => startDraft(loadEditor({ request, tests: [] }, "", destination?.id ?? null)));
         }} />}
       {utility === "environment" && <EnvironmentDialog preferences={preferences} onDismiss={() => setUtility(null)} />}
       {utility === "history" && (
@@ -579,7 +755,7 @@ function App() {
           if (!item || workspace.busy) return false;
           setUtility(null);
           if (opened?.id === id && opened.revision === item.revision && !dirty) return true;
-          goTo(() => { setEditorRequest(item); setSelectedId(id); });
+          openSavedRequest(item);
           return true;
         }} />
       )}

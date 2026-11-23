@@ -1,3 +1,4 @@
+import { HeaderNameInput } from "./HeaderNameInput";
 import type { RequestField } from "./http";
 
 export interface EditableField extends RequestField {
@@ -45,6 +46,15 @@ export function RequestFields({ label, prefix, rows, onChange, errorField }: Req
       {rows.map((row, index) => {
         const field = prefix + "." + index;
         const rowLabel = label + " " + (index + 1) + "행";
+        const nameProps = {
+          "aria-label": rowLabel + " 이름",
+          placeholder: "이름",
+          autoCapitalize: "none",
+          spellCheck: false,
+          value: row.name,
+          "aria-invalid": errorField === field + ".name",
+          "aria-describedby": errorField === field + ".name" ? "request-error" : undefined,
+        };
         return (
           <div className="field-row" key={row.id} data-inactive={!row.enabled}>
             <input
@@ -53,16 +63,11 @@ export function RequestFields({ label, prefix, rows, onChange, errorField }: Req
               checked={row.enabled}
               onChange={(event) => update(row.id, { enabled: event.target.checked })}
             />
-            <input
-              aria-label={rowLabel + " 이름"}
-              placeholder="이름"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={row.name}
-              aria-invalid={errorField === field + ".name"}
-              aria-describedby={errorField === field + ".name" ? "request-error" : undefined}
-              onChange={(event) => update(row.id, { name: event.target.value })}
-            />
+            {prefix === "headers" ? (
+              <HeaderNameInput {...nameProps} onChange={(name) => update(row.id, { name })} />
+            ) : (
+              <input {...nameProps} onChange={(event) => update(row.id, { name: event.target.value })} />
+            )}
             <input
               aria-label={rowLabel + " 값"}
               placeholder="값"

@@ -38,3 +38,15 @@ test("export retains references and original query encoding and blocks direct cr
   assert.throws(() => formatCurl({...request,auth:{kind:"bearer",token:"literal"}}));
   assert.throws(() => formatCurl(parseCurl("curl https://user:password@example.test")));
 });
+
+test("round trips a disabled User-Agent without curl's implicit default", () => {
+  const request = parseCurl("curl https://example.test -H 'user-agent:'");
+  assert.deepEqual(request.headers, [{ enabled: false, name: "user-agent", value: "" }]);
+  assert.match(formatCurl(request), /-H 'User-Agent:'/);
+  assert.equal(parseCurl(formatCurl(request)).headers[0].enabled, false);
+
+  request.headers.push({ enabled: true, name: "User-Agent", value: "custom-client/1.0" });
+  assert.deepEqual(parseCurl(formatCurl(request)).headers, [
+    { enabled: true, name: "User-Agent", value: "custom-client/1.0" },
+  ]);
+});

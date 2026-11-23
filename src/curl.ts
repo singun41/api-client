@@ -3,6 +3,7 @@ import type { HttpMethod, RequestDraft, RequestField } from "./http";
 const reference = /^\{\{[\w.-]+\}\}$/;
 const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const sensitiveKey = /^(?:x[-_])?(?:api[-_]?key|service[-_]?key|access[-_]?token)$/i;
+const isUserAgent = (name: string) => name.toLowerCase() === "user-agent";
 
 function tokens(input: string): string[] {
   const words: string[] = [];
@@ -73,8 +74,8 @@ export function parseCurl(input: string): RequestDraft {
       if (colon < 1) throw Error("헤더는 ‘이름: 값’ 형식으로 입력하세요.");
       const name = value.slice(0, colon), content = value.slice(colon + 1).trimStart();
       checkHeader(name, content);
-      if (!content) throw Error("cURL의 빈 헤더 제거 구문은 지원하지 않습니다.");
-      headers.push({ enabled: true, name, value: content });
+      if (!content && !isUserAgent(name)) throw Error("cURL의 빈 헤더 제거 구문은 지원하지 않습니다.");
+      headers.push({ enabled: content !== "", name, value: content });
     } else if (option === "-d" || option.startsWith("--data")) {
       if (data !== undefined) throw Error("인라인 본문은 한 번만 지정하세요.");
       if (option !== "--data-raw" && value.startsWith("@")) throw Error("본문 파일 참조는 지원하지 않습니다.");
@@ -131,6 +132,9 @@ export function formatCurl(request: RequestDraft): string {
   if (fragment >= 0) url += request.url.slice(fragment);
   const args = ["curl", "--globoff", "-X", request.method, quote(url)];
   const headers = request.headers.filter(row => row.enabled).map(({name,value}) => ({name,value}));
+  if (request.headers.some(row => !row.enabled && isUserAgent(row.name)) && !headers.some(row => isUserAgent(row.name))) {
+    args.push("-H", quote("User-Agent:"));
+  }
   if (auth.kind === "bearer") {
     if (!reference.test(auth.token)) throw Error("Bearer 토큰을 {{name}} 참조로 바꾸세요.");
     if (headers.some(row => /^authorization$/i.test(row.name))) throw Error("중복된 Authorization 헤더를 제거하세요.");

@@ -65,7 +65,7 @@ export function HistoryDialog({ onDismiss, onOpen }: {
               <li key={entry.id}>
                 <div>
                   <time dateTime={new Date(entry.startedAtMs).toISOString()}>{new Date(entry.startedAtMs).toLocaleString("ko-KR")}</time>
-                  <p><code>{entry.method}</code> {entry.host ?? "—"} · {entry.status ?? (entry.errorKind && errorLabels[entry.errorKind])} · {entry.elapsedMs} ms</p>
+                  <p><code data-http-method={entry.method}>{entry.method}</code> {entry.host ?? "—"} · {entry.status ?? (entry.errorKind && errorLabels[entry.errorKind])} · {entry.elapsedMs} ms</p>
                 </div>
                 {entry.requestId !== null && (
                   <button className="button subtle-button" type="button" disabled={busy} onClick={() => {

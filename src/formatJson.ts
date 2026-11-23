@@ -1,6 +1,25 @@
+export function* jsonTokens(text: string): Generator<string> {
+  const startToken = /["{}\[\],:]|[^\s{}\[\],:"]+/g;
+  for (let match = startToken.exec(text); match; match = startToken.exec(text)) {
+    if (match[0] !== '"') {
+      yield match[0];
+      continue;
+    }
+
+    let end = startToken.lastIndex;
+    while (end < text.length) {
+      const character = text[end++];
+      if (character === '"') break;
+      if (character === "\\") end += 1;
+    }
+    startToken.lastIndex = end;
+    yield text.slice(match.index, end);
+  }
+}
+
 export function formatJson(text: string) {
   // The backend validates JSON. Preserve the original numbers, key order, and escape sequences.
-  const tokens = text.match(/"(?:\\[\s\S]|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g) ?? [];
+  const tokens = Array.from(jsonTokens(text));
   const output: string[] = [];
   let depth = 0;
   const line = () => "\n" + "  ".repeat(Math.min(depth, 32));

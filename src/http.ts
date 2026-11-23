@@ -46,6 +46,15 @@ export interface HttpResponse {
   body: ResponseBody;
 }
 
+export function responseMediaType(headers: HttpResponse["headers"]) {
+  const contentType = headers.find(({ name }) => name.toLowerCase() === "content-type")?.value;
+  return contentType?.split(";", 1)[0].trim().toLowerCase();
+}
+
+export function isXmlMediaType(mediaType: string | undefined) {
+  return mediaType !== undefined && (mediaType.endsWith("/xml") || mediaType.endsWith("+xml"));
+}
+
 export interface RequestError {
   kind: "input" | "connection" | "tls" | "timeout" | "cancelled" | "transport" | "credential";
   message: string;

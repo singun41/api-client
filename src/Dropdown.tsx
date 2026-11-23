@@ -1,4 +1,5 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { supportsPopover, useAnchoredPopup, useVisiblePopupOption } from "./anchoredPopup";
 
 interface Option<Value> {
   value: Value;
@@ -10,6 +11,7 @@ interface Props<Value> {
   value: Value | undefined;
   options: readonly Option<Value>[];
   onChange: (value: Value) => void;
+  renderLabel?: (option: Option<Value>) => ReactNode;
   placeholder?: string;
   className?: string;
   disabled?: boolean;
@@ -17,13 +19,8 @@ interface Props<Value> {
   required?: boolean;
 }
 
-const supportsPopover = typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.showPopover === "function";
-const edge = 8;
-const gap = 6;
-const maxHeight = 264;
-
 export function Dropdown<const Value extends string | number>({
-  label, value, options, onChange, placeholder, className, disabled = false, autoFocus, required,
+  label, value, options, onChange, renderLabel, placeholder, className, disabled = false, autoFocus, required,
 }: Props<Value>) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -32,64 +29,14 @@ export function Dropdown<const Value extends string | number>({
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const selected = options.findIndex((option) => option.value === value);
+  const selectedOption = options[selected];
   const inactive = disabled || options.length === 0;
   const expanded = open && !inactive;
   const optionId = (index: number) => id + "-option-" + index;
 
-  useLayoutEffect(() => {
-    if (!expanded || !trigger.current || !popup.current) return;
-    const button = trigger.current;
-    const list = popup.current;
-
-    function position() {
-      const rect = button.getBoundingClientRect();
-      if (rect.bottom <= 0 || rect.top >= window.innerHeight) {
-        setOpen(false);
-        return;
-      }
-      const width = Math.min(Math.max(rect.width, 148), window.innerWidth - edge * 2);
-      const below = window.innerHeight - rect.bottom - gap - edge;
-      const above = rect.top - gap - edge;
-      list.style.width = width + "px";
-      const upward = below < Math.min(list.scrollHeight + 2, maxHeight) && above > below;
-      list.style.left = Math.max(edge, Math.min(rect.left, window.innerWidth - width - edge)) + "px";
-      list.style.top = upward ? "auto" : rect.bottom + gap + "px";
-      list.style.bottom = upward ? window.innerHeight - rect.top + gap + "px" : "auto";
-      list.style.maxHeight = Math.max(0, Math.min(upward ? above : below, maxHeight)) + "px";
-    }
-
-    function dismiss(event: PointerEvent) {
-      if (event.target instanceof Node && !button.contains(event.target) && !list.contains(event.target)) {
-        setOpen(false);
-      }
-    }
-
-    function onScroll(event: Event) {
-      if (event.target !== list) position();
-    }
-
-    if (supportsPopover) list.showPopover();
-    position();
-    document.addEventListener("pointerdown", dismiss);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", onScroll, true);
-    return () => {
-      if (supportsPopover && list.matches(":popover-open")) list.hidePopover();
-      document.removeEventListener("pointerdown", dismiss);
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", onScroll, true);
-    };
-  }, [expanded]);
-
-  useLayoutEffect(() => {
-    const list = popup.current;
-    const option = list?.children.item(active);
-    if (!expanded || !list || !option) return;
-    const bounds = list.getBoundingClientRect();
-    const row = option.getBoundingClientRect();
-    if (row.top < bounds.top + 4) list.scrollTop -= bounds.top + 4 - row.top;
-    if (row.bottom > bounds.bottom - 4) list.scrollTop += row.bottom - bounds.bottom + 4;
-  }, [active, expanded]);
+  const close = useCallback(() => setOpen(false), []);
+  useAnchoredPopup(expanded, trigger, popup, close);
+  useVisiblePopupOption(expanded, popup, active);
 
   function openAt(index: number) {
     search.current = { prefix: "", time: 0 };
@@ -183,7 +130,7 @@ export function Dropdown<const Value extends string | number>({
         onKeyDown={onKeyDown}
       >
         <span className={selected < 0 ? "dropdown-placeholder" : undefined}>
-          {options[selected]?.label ?? placeholder}
+          {selectedOption ? renderLabel?.(selectedOption) ?? selectedOption.label : placeholder}
         </span>
         <span className="dropdown-chevron" aria-hidden="true" />
       </button>
@@ -212,7 +159,7 @@ export function Dropdown<const Value extends string | number>({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(index)}
             >
-              <span>{option.label}</span>
+              <span>{renderLabel?.(option) ?? option.label}</span>
               {index === selected && <span className="dropdown-check" aria-hidden="true">✓</span>}
             </li>
           ))}

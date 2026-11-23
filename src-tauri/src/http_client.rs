@@ -6,7 +6,7 @@ use std::{
 use encoding_rs::{Encoding, UTF_8};
 use reqwest::{
     Client, Url,
-    header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
+    header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
 };
 use serde_json::value::RawValue;
 
@@ -17,6 +17,7 @@ use crate::http_contract::{
 
 const PREVIEW_LIMIT: usize = 10 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 pub(crate) fn new_client() -> reqwest::Result<Client> {
     Client::builder()
@@ -87,6 +88,10 @@ fn build_request(client: &Client, draft: RequestDraft) -> Result<reqwest::Reques
 
     append_query(&mut url, &draft.query)?;
 
+    let user_agent_configured = draft
+        .headers
+        .iter()
+        .any(|row| row.name.eq_ignore_ascii_case(USER_AGENT.as_str()));
     let mut headers = HeaderMap::new();
     for (index, row) in draft
         .headers
@@ -107,6 +112,9 @@ fn build_request(client: &Client, draft: RequestDraft) -> Result<reqwest::Reques
             )
         })?;
         headers.append(name, value);
+    }
+    if !user_agent_configured {
+        headers.insert(USER_AGENT, HeaderValue::from_static(DEFAULT_USER_AGENT));
     }
 
     let (body, content_type) = match draft.body {
@@ -326,6 +334,28 @@ mod tests {
             body: RequestBody::None,
             auth: AuthConfig::None,
         }
+    }
+
+    #[test]
+    fn supplies_a_default_user_agent_and_respects_explicit_choices() {
+        let client = new_client().unwrap();
+        let request = build_request(&client, draft()).unwrap();
+        assert_eq!(request.headers()[USER_AGENT], DEFAULT_USER_AGENT);
+
+        let mut custom = draft();
+        custom
+            .headers
+            .push(field("User-Agent", "custom-client/1.0", true));
+        let request = build_request(&client, custom).unwrap();
+        assert_eq!(request.headers()[USER_AGENT], "custom-client/1.0");
+        assert_eq!(request.headers().get_all(USER_AGENT).iter().count(), 1);
+
+        let mut disabled = draft();
+        disabled
+            .headers
+            .push(field("user-agent", DEFAULT_USER_AGENT, false));
+        let request = build_request(&client, disabled).unwrap();
+        assert!(!request.headers().contains_key(USER_AGENT));
     }
 
     #[test]
