@@ -98,6 +98,7 @@ const blankEditor: EditorContents = {
 const defaultUserAgent: RequestField = {
   name: "User-Agent", value: packageInfo.name + "/" + packageInfo.version, enabled: true,
 };
+const defaultUserAgentRow = toEditableField(defaultUserAgent);
 
 function isUserAgent({ name }: RequestField) {
   return name.toLowerCase() === "user-agent";
@@ -187,8 +188,7 @@ function App() {
     const { request } = definition;
     return request.headers.some(isUserAgent) ? request : { ...request, headers: [...request.headers, defaultUserAgent] };
   }, [definition]);
-  const storedUserAgent = headers.find((header) => header.enabled && isUserAgent(header)) ?? headers.find(isUserAgent);
-  const userAgent = storedUserAgent ?? defaultUserAgent;
+  const headerRows = headers.some(isUserAgent) ? headers : [...headers, defaultUserAgentRow];
   const currentSignature = useMemo(() => signature(requestName, definition), [requestName, definition]);
   const dirty = currentSignature !== (opened?.snapshot ?? blankSignature);
   const destinations = workspace.items.filter(({ kind }) => kind !== "request");
@@ -252,17 +252,15 @@ function App() {
     setContents((current) => ({ ...current, ...change }));
   }
 
-  function updateUserAgent(change: Partial<Pick<RequestField, "enabled" | "value">>) {
-    if (!storedUserAgent) {
-      updateEditor({ headers: [...headers, toEditableField({ ...defaultUserAgent, ...change })] });
-    } else {
-      const next = headers.map((header) => {
-        if (header.id === storedUserAgent.id) return { ...header, ...change };
-        if (change.enabled === false && header.enabled && isUserAgent(header)) return { ...header, enabled: false };
-        return header;
-      });
-      updateEditor({ headers: next });
-    }
+  function updateHeaders(rows: EditableField[]) {
+    // Keep the implicit default out of saved requests until it is changed.
+    const next = rows.filter((row) => row !== defaultUserAgentRow).map((row) => {
+      if (row.enabled && !row.value && isUserAgent(row) && headers.some((header) => header.id === row.id && !header.enabled)) {
+        return { ...row, value: defaultUserAgent.value };
+      }
+      return row;
+    });
+    updateEditor({ headers: next });
     clearInputError();
   }
 
@@ -625,27 +623,15 @@ function App() {
               </div>
               <div className="pane-body editor-body">
                 {editor === "query" && (
-                  <>
-                    <div className="field-row user-agent-field" role="group" aria-label="User-Agent 헤더" data-inactive={!userAgent.enabled}>
-                      <input id="user-agent-enabled" type="checkbox" checked={userAgent.enabled} aria-label="User-Agent 헤더 사용"
-                        onChange={(event) => {
-                          const enabled = event.target.checked;
-                          updateUserAgent(enabled && !userAgent.value ? { enabled, value: defaultUserAgent.value } : { enabled });
-                        }} />
-                      <label htmlFor="user-agent-enabled"><code>User-Agent</code> <span className="muted">헤더</span></label>
-                      <input aria-label="User-Agent 헤더 값" value={userAgent.value} spellCheck={false} autoCapitalize="none"
-                        onChange={(event) => updateUserAgent({ value: event.target.value })} />
-                    </div>
-                    <RequestFields
-                      label="쿼리 파라미터" prefix="query" rows={query}
-                      onChange={(query) => { updateEditor({ query }); clearInputError(); }} errorField={inputError?.field}
-                    />
-                  </>
+                  <RequestFields
+                    label="쿼리 파라미터" prefix="query" rows={query}
+                    onChange={(query) => { updateEditor({ query }); clearInputError(); }} errorField={inputError?.field}
+                  />
                 )}
                 {editor === "headers" && (
                   <RequestFields
-                    label="요청 헤더" prefix="headers" rows={headers}
-                    onChange={(headers) => { updateEditor({ headers }); clearInputError(); }} errorField={inputError?.field}
+                    label="요청 헤더" prefix="headers" rows={headerRows} fixedRowId={defaultUserAgentRow.id}
+                    onChange={updateHeaders} errorField={inputError?.field}
                   />
                 )}
                 {editor === "body" && (

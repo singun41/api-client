@@ -318,8 +318,7 @@ button { cursor: pointer; }
 .field-row input:not([type="checkbox"]) { width: 100%; min-height: 36px; padding: 0 8px; }
 .field-row input[aria-invalid="true"] { border-color: var(--invalid); }
 .field-row[data-inactive="true"] input:not([type="checkbox"]) { color: var(--muted); background: var(--disabled-surface); }
-.user-agent-field { grid-template-columns: 22px auto minmax(0, 1fr); margin-bottom: 0; }
-.user-agent-field label { font-size: 12px; white-space: nowrap; }
+.field-row > code { font-size: 12px; }
 .remove-button { border-radius: 6px; min-height: 32px; font-size: 20px; line-height: 1; }
 .remove-button:hover { background: var(--danger-surface); color: var(--danger-text); }
 

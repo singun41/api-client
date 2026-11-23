@@ -9,6 +9,7 @@ interface RequestFieldsProps {
   label: string;
   prefix: string;
   rows: EditableField[];
+  fixedRowId?: number;
   onChange: (rows: EditableField[]) => void;
   errorField?: string;
 }
@@ -19,7 +20,7 @@ export function toEditableField(row: RequestField): EditableField {
   return { ...row, id: nextRowId++ };
 }
 
-export function RequestFields({ label, prefix, rows, onChange, errorField }: RequestFieldsProps) {
+export function RequestFields({ label, prefix, rows, fixedRowId, onChange, errorField }: RequestFieldsProps) {
   function update(id: number, change: Partial<RequestField>) {
     onChange(rows.map((row) => {
       if (row.id !== id) return row;
@@ -44,8 +45,9 @@ export function RequestFields({ label, prefix, rows, onChange, errorField }: Req
       </div>
       {rows.length === 0 && <p className="muted">추가된 항목이 없습니다.</p>}
       {rows.map((row, index) => {
+        const fixed = row.id === fixedRowId;
         const field = prefix + "." + index;
-        const rowLabel = label + " " + (index + 1) + "행";
+        const rowLabel = fixed ? row.name : label + " " + (index + 1) + "행";
         const nameProps = {
           "aria-label": rowLabel + " 이름",
           placeholder: "이름",
@@ -63,7 +65,9 @@ export function RequestFields({ label, prefix, rows, onChange, errorField }: Req
               checked={row.enabled}
               onChange={(event) => update(row.id, { enabled: event.target.checked })}
             />
-            {prefix === "headers" ? (
+            {fixed ? (
+              <code>{row.name}</code>
+            ) : prefix === "headers" ? (
               <HeaderNameInput {...nameProps} onChange={(name) => update(row.id, { name })} />
             ) : (
               <input {...nameProps} onChange={(event) => update(row.id, { name: event.target.value })} />
@@ -78,14 +82,16 @@ export function RequestFields({ label, prefix, rows, onChange, errorField }: Req
               aria-describedby={errorField === field + ".value" ? "request-error" : undefined}
               onChange={(event) => update(row.id, { value: event.target.value })}
             />
-            <button
-              className="remove-button"
-              type="button"
-              aria-label={rowLabel + " 삭제"}
-              onClick={() => onChange(rows.filter((other) => other.id !== row.id))}
-            >
-              ×
-            </button>
+            {!fixed && (
+              <button
+                className="remove-button"
+                type="button"
+                aria-label={rowLabel + " 삭제"}
+                onClick={() => onChange(rows.filter((other) => other.id !== row.id))}
+              >
+                ×
+              </button>
+            )}
           </div>
         );
       })}
