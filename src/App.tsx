@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { AssertionEditor, AssertionResults } from "./AssertionEditor";
 import { unavailableAssertions, type Assertion, type AssertionResult } from "./assertions";
 import { AuthEditor } from "./AuthEditor";
@@ -12,6 +12,7 @@ import { ResponsePanel } from "./ResponsePanel";
 import { splitUrlQuery } from "./urlQuery";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
+import { ZoomControls } from "./ZoomControls";
 import { storageLabel, useWorkspace, type Definition, type WorkspaceItem } from "./workspace";
 import {
   cancelRequest,
@@ -42,6 +43,14 @@ const bodyTypes = [
   { id: "form", label: "폼 URL 인코딩" },
 ] as const;
 type BodyKind = RequestBody["kind"];
+
+const responseSizeFormat = new Intl.NumberFormat("ko-KR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const minRequestShare = 30;
+const maxRequestShare = 70;
+
+function clampRequestShare(share: number) {
+  return Math.min(maxRequestShare, Math.max(minRequestShare, share));
+}
 
 type Result =
   | { state: "idle" | "pending" }
@@ -97,6 +106,8 @@ function App() {
   const [tests, setTests] = useState<Assertion[]>([]);
   const [editor, setEditor] = useState<Editor>("query");
   const [result, setResult] = useState<Result>({ state: "idle" });
+  const [requestShare, setRequestShare] = useState(50);
+  const splitterDrag = useRef<{ startX: number; startShare: number; paneWidth: number } | null>(null);
   const activeExecution = useRef<{ id: string; tests: Assertion[] } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -279,6 +290,38 @@ function App() {
     cancelExecution(execution.id);
   }
 
+  function startSplitterDrag(event: PointerEvent<HTMLDivElement>) {
+    const splitter = event.currentTarget;
+    const layout = splitter.parentElement;
+    if (!layout || !event.isPrimary || event.button !== 0 || splitterDrag.current) return;
+
+    const { paddingLeft, paddingRight } = getComputedStyle(layout);
+    const paneWidth = layout.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight) - splitter.offsetWidth;
+    if (paneWidth <= 0) return;
+
+    splitter.setPointerCapture(event.pointerId);
+    splitterDrag.current = { startX: event.clientX, startShare: requestShare, paneWidth };
+  }
+
+  function moveSplitter(event: PointerEvent<HTMLDivElement>) {
+    const drag = splitterDrag.current;
+    if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+
+    const delta = (event.clientX - drag.startX) / drag.paneWidth * 100;
+    setRequestShare(clampRequestShare(drag.startShare + delta));
+  }
+
+  function handleSplitterKey(event: KeyboardEvent<HTMLDivElement>) {
+    switch (event.key) {
+      case "ArrowLeft": setRequestShare((share) => clampRequestShare(share - 2)); break;
+      case "ArrowRight": setRequestShare((share) => clampRequestShare(share + 2)); break;
+      case "Home": setRequestShare(minRequestShare); break;
+      case "End": setRequestShare(maxRequestShare); break;
+      default: return;
+    }
+    event.preventDefault();
+  }
+
   const pending = result.state === "pending";
 
   return (
@@ -308,16 +351,19 @@ function App() {
           <button className="button subtle-button" type="button" disabled={workspace.busy || preferences.busy} onClick={() => setUtility("exchange")}>가져오기 · 내보내기</button>
           <button className="button subtle-button" type="button" onClick={() => setUtility("environment")}>환경 관리</button>
           <button className="button subtle-button" type="button" onClick={() => setUtility("history")}>실행 이력</button>
-          <Dropdown
-            label="화면 테마"
-            value={preferences.settings.theme}
-            disabled={preferences.busy}
-            options={[
-              { value: "light", label: "라이트 모드" },
-              { value: "dark", label: "다크 모드" },
-            ]}
-            onChange={(theme) => { void preferences.sync({ kind: "setTheme", theme }); }}
-          />
+          <div className="workspace-view-controls">
+            <Dropdown
+              label="화면 테마"
+              value={preferences.settings.theme}
+              disabled={preferences.busy}
+              options={[
+                { value: "light", label: "라이트 모드" },
+                { value: "dark", label: "다크 모드" },
+              ]}
+              onChange={(theme) => { void preferences.sync({ kind: "setTheme", theme }); }}
+            />
+            <ZoomControls />
+          </div>
         </div>
       </header>
       {!utility && preferences.error && <p className="settings-error" role="alert">{preferences.error}</p>}
@@ -341,7 +387,10 @@ function App() {
             if (opened && ids.includes(opened.id)) setEditorRequest();
           }}
         />
-        <div className="workspace-content">
+        <div className="workspace-content" style={{
+          "--request-pane-share": `${requestShare}fr`,
+          "--response-pane-share": `${100 - requestShare}fr`,
+        } as CSSProperties}>
           <form id="request-form" ref={formRef} onSubmit={handleSend} onChange={clearInputError}>
             <div className="request-storage">
               <label>
@@ -405,7 +454,7 @@ function App() {
 
             {inputError && <p id="request-error" className="input-error" role="alert">{inputError.message}</p>}
 
-            <section className="pane request-pane" aria-labelledby="request-heading">
+            <section id="request-pane" className="pane request-pane" aria-labelledby="request-heading">
               <div className="pane-heading"><h2 id="request-heading">요청</h2></div>
               <div className="pane-tabs" aria-label="요청 편집 항목" role="group">
                 {editors.map(({ id, label }) => (
@@ -465,6 +514,22 @@ function App() {
             </section>
           </form>
 
+          <div
+            className="pane-splitter"
+            role="separator"
+            tabIndex={0}
+            aria-labelledby="request-heading"
+            aria-controls="request-pane"
+            aria-orientation="vertical"
+            aria-valuemin={minRequestShare}
+            aria-valuemax={maxRequestShare}
+            aria-valuenow={Math.round(requestShare)}
+            onPointerDown={startSplitterDrag}
+            onPointerMove={moveSplitter}
+            onLostPointerCapture={() => { splitterDrag.current = null; }}
+            onKeyDown={handleSplitterKey}
+          />
+
           <section className="pane response-pane" aria-labelledby="response-heading">
             <div className="pane-heading">
               <h2 id="response-heading">응답</h2>
@@ -475,7 +540,7 @@ function App() {
                       HTTP {result.response.status}
                     </span>
                     <span>{result.response.elapsedMs.toLocaleString("ko-KR")} ms</span>
-                    <span>{result.response.sizeBytes.toLocaleString("ko-KR")} B</span>
+                    <span>{responseSizeFormat.format(result.response.sizeBytes / 1000)} KB</span>
                   </div>
                 )}
               </div>
