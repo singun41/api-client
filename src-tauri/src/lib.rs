@@ -228,7 +228,15 @@ fn cancel_request(execution_id: String, executions: State<'_, Executions>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(
+        tauri_plugin_window_state::Builder::default()
+            .with_state_flags(tauri_plugin_window_state::StateFlags::SIZE)
+            .build(),
+    );
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .manage(http_client::new_client().expect("failed to initialize the HTTP client"))
         .manage(Executions::default())
