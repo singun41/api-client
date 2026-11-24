@@ -226,6 +226,46 @@ fn cancel_request(execution_id: String, executions: State<'_, Executions>) {
     executions.cancel(&execution_id);
 }
 
+#[cfg(windows)]
+fn reserve_response_find_shortcut(webview: tauri::webview::PlatformWebview) {
+    use webview2_com::{
+        AcceleratorKeyPressedEventHandler,
+        Microsoft::Web::WebView2::Win32::ICoreWebView2AcceleratorKeyPressedEventArgs2,
+    };
+    use windows_core::Interface;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_F, VK_MENU, VK_SHIFT,
+    };
+
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut key = 0;
+        // WebView2 invokes this handler on its UI thread with valid event arguments.
+        unsafe {
+            args.VirtualKey(&mut key)?;
+            if key == u32::from(VK_F)
+                && GetKeyState(i32::from(VK_CONTROL)) < 0
+                && GetKeyState(i32::from(VK_MENU)) >= 0
+                && GetKeyState(i32::from(VK_SHIFT)) >= 0
+                && let Ok(args) = args.cast::<ICoreWebView2AcceleratorKeyPressedEventArgs2>()
+            {
+                // Keep Ctrl+F available to the response pane's webview listener.
+                args.SetIsBrowserAcceleratorKeyEnabled(false)?;
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // Tauri's with_webview callback runs on the controller's owning UI thread.
+    if let Err(error) = unsafe {
+        webview
+            .controller()
+            .add_AcceleratorKeyPressed(&handler, &mut token)
+    } {
+        eprintln!("Failed to reserve Ctrl+F for response search: {error}");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -235,6 +275,14 @@ pub fn run() {
             .with_state_flags(tauri_plugin_window_state::StateFlags::SIZE)
             .build(),
     );
+    #[cfg(windows)]
+    let builder = builder.setup(|app| {
+        use tauri::Manager;
+        if let Some(window) = app.get_webview_window("main") {
+            window.with_webview(reserve_response_find_shortcut)?;
+        }
+        Ok(())
+    });
 
     builder
         .plugin(tauri_plugin_opener::init())
