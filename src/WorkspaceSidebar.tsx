@@ -1,10 +1,31 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Dropdown } from "./Dropdown";
 import type { HttpMethod } from "./http";
 import { storageLabel, type useWorkspace, type WorkspaceItem } from "./workspace";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 
 type DraftItem = { id: string; name: string; method: HttpMethod };
+
+// 저장소 ID는 AUTOINCREMENT라 재사용되지 않으므로, 삭제된 항목의 ID가 남아도 다른 항목에 영향을 주지 않습니다.
+const collapsedStorageKey = "api-client.collapsed-tree-items";
+
+function readCollapsed() {
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(collapsedStorageKey) ?? "[]");
+    if (Array.isArray(stored)) return new Set(stored.filter((id): id is number => Number.isInteger(id)));
+  } catch (error) {
+    console.error("접힌 컬렉션 목록을 읽지 못했습니다.", error);
+  }
+  return new Set<number>();
+}
+
+function storeCollapsed(ids: Set<number>) {
+  try {
+    window.localStorage.setItem(collapsedStorageKey, JSON.stringify([...ids]));
+  } catch (error) {
+    console.error("접힌 컬렉션 목록을 저장하지 못했습니다.", error);
+  }
+}
 
 type EditorDialog =
   | { kind: "collection" }
@@ -32,6 +53,8 @@ export function WorkspaceSidebar({
   const [dialog, setDialog] = useState<EditorDialog | null>(null);
   const [name, setName] = useState("");
   const [destination, setDestination] = useState("");
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const revealed = useRef<{ openedId: number | null; selectedId: number | null }>({ openedId: null, selectedId: null });
   const children = new Map<number | null, WorkspaceItem[]>();
   for (const item of items) {
     const siblings = children.get(item.parentId) ?? [];
@@ -45,26 +68,89 @@ export function WorkspaceSidebar({
   const position = siblings.findIndex(({ id }) => id === selectedId);
   const destinations = items.filter((item) => item.kind !== "request");
 
+  function updateCollapsed(update: (next: Set<number>) => void) {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      update(next);
+      storeCollapsed(next);
+      return next;
+    });
+  }
+
+  function toggle(id: number) {
+    updateCollapsed((next) => { if (!next.delete(id)) next.add(id); });
+  }
+
+  // 이력에서 요청을 열거나 새로 저장해 선택이 바뀌면, 그 항목이 보이도록 상위 컬렉션과 폴더를 펼칩니다.
+  // 바뀐 항목만 펼칩니다. 그대로인 항목까지 펼치면, 열린 요청이 든 컬렉션을 접은 뒤
+  // 다른 항목을 선택할 때 접은 컬렉션이 다시 펼쳐집니다.
+  useEffect(() => {
+    const previous = revealed.current;
+    revealed.current = { openedId, selectedId };
+    const changed = [
+      openedId !== previous.openedId ? openedId : null,
+      selectedId !== previous.selectedId ? selectedId : null,
+    ];
+    const ancestors: number[] = [];
+    for (const id of changed) {
+      let parentId = items.find((item) => item.id === id)?.parentId ?? null;
+      while (parentId !== null) {
+        ancestors.push(parentId);
+        const current: number = parentId;
+        parentId = items.find((item) => item.id === current)?.parentId ?? null;
+      }
+    }
+    if (ancestors.some((id) => collapsed.has(id))) {
+      updateCollapsed((next) => { for (const id of ancestors) next.delete(id); });
+    }
+  }, [openedId, selectedId]);
+
   function renderBranch(parentId: number | null): ReactNode {
     const branch = children.get(parentId);
     if (!branch) return null;
     return (
-      <ul className="workspace-tree">
-        {branch.map((item) => (
-          <li key={item.id}>
-            <button
-              type="button"
-              aria-pressed={selectedId === item.id}
-              className="tree-item"
-              data-kind={item.kind}
-              onClick={() => onSelect(item)}
-            >
-              {item.definition && <span className="tree-method" data-http-method={item.definition.request.method}>{item.definition.request.method}</span>}
-              <span>{item.name}</span>
-            </button>
-            {renderBranch(item.id)}
-          </li>
-        ))}
+      <ul className="workspace-tree" id={parentId === null ? undefined : "tree-children-" + parentId}
+        hidden={parentId !== null && collapsed.has(parentId)}>
+        {branch.map((item) => {
+          const container = item.kind !== "request";
+          const count = children.get(item.id)?.length ?? 0;
+          const expanded = !collapsed.has(item.id);
+          const requests = container && !expanded ? descendants(item.id).filter(({ kind }) => kind === "request").length : 0;
+          return (
+            <li key={item.id}>
+              <div className="tree-row">
+                {container && (count > 0 ? (
+                  <button
+                    type="button"
+                    className="tree-toggle"
+                    aria-expanded={expanded}
+                    aria-controls={"tree-children-" + item.id}
+                    aria-label={item.name + (expanded ? " 접기" : " 펼치기")}
+                    title={expanded ? "접기" : "펼치기"}
+                    onClick={() => toggle(item.id)}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4"
+                      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M9 6l6 6-6 6" />
+                    </svg>
+                  </button>
+                ) : <span className="tree-toggle" aria-hidden="true" />)}
+                <button
+                  type="button"
+                  aria-pressed={selectedId === item.id}
+                  className="tree-item"
+                  data-kind={item.kind}
+                  onClick={() => onSelect(item)}
+                >
+                  {item.definition && <span className="tree-method" data-http-method={item.definition.request.method}>{item.definition.request.method}</span>}
+                  <span>{item.name}</span>
+                  {container && !expanded && <span className="tree-count" aria-label={"요청 " + requests + "개"} title={"요청 " + requests + "개"}>{requests}</span>}
+                </button>
+              </div>
+              {renderBranch(item.id)}
+            </li>
+          );
+        })}
       </ul>
     );
   }

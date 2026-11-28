@@ -479,6 +479,35 @@ button { cursor: pointer; }
 .tree-item:hover { background: var(--hover); }
 .tree-item[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
 .tree-method { flex: none; white-space: nowrap; font: 700 10px var(--code); }
+.tree-row { display: flex; align-items: flex-start; gap: 2px; }
+.tree-row > .tree-item { flex: 1; min-width: 0; }
+.tree-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 31px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+}
+button.tree-toggle:hover { background: var(--hover); color: var(--text); }
+.tree-toggle svg { transition: transform .12s ease; }
+.tree-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.tree-count {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--status-surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) { .tree-toggle svg { transition: none; } }
 .sidebar-actions {
   display: flex;
   gap: 4px;
