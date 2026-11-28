@@ -49,14 +49,19 @@ export function McpDialog({ onDismiss }: { onDismiss: () => void }) {
           </p>
           <ol>
             <li>
-              <code>~/Library/Application Support/Claude/claude_desktop_config.json</code>을 백업한 뒤,{" "}
-              <code>mcpServers</code> 안에 아래 항목을 추가하고 토큰 자리에 발급받은 토큰을 넣습니다.
+              Claude Desktop의 설정 파일 <code>claude_desktop_config.json</code>을 백업한 뒤, <code>mcpServers</code> 안에 아래 항목을
+              추가하고 토큰 자리에 발급받은 토큰을 넣습니다.
+              <ul>
+                <li>macOS: <code>~/Library/Application Support/Claude/</code></li>
+                <li>Windows: <code>%APPDATA%\Claude\</code></li>
+              </ul>
             </li>
-            <li>Claude Desktop을 <kbd>⌘Q</kbd>로 완전히 종료했다가 다시 엽니다.</li>
+            <li>Claude Desktop을 창만 닫지 말고 완전히 종료했다가 다시 엽니다.</li>
           </ol>
           <pre className="mcp-command">{claudeDesktopConfig(settings?.port ?? 47823, "<발급받은 토큰>")}</pre>
           <p>
-            Claude Desktop이 <code>npx</code>를 찾지 못하면 터미널에서 <code>which npx</code>로 확인한 절대 경로를 <code>command</code>에 넣으세요.
+            Claude Desktop이 <code>npx</code>를 찾지 못하면 터미널에서 확인한 <code>npx</code>의 절대 경로를 <code>command</code>에 넣으세요.
+            macOS는 <code>which npx</code>, Windows는 <code>where npx</code>로 확인할 수 있습니다.
             토큰은 설정 파일에 그대로 저장되며, 이 앱이 켜져 있을 때만 연결됩니다.
           </p>
         </section>
