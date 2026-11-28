@@ -8,6 +8,7 @@ import { ExchangeDialog } from "./ExchangeDialog";
 import { Dropdown } from "./Dropdown";
 import { EnvironmentDialog } from "./EnvironmentDialog";
 import { HistoryDialog } from "./HistoryDialog";
+import { McpDialog } from "./McpDialog";
 import { usePreferences } from "./preferences";
 import { RequestFields, toEditableField, type EditableField } from "./RequestFields";
 import { ResponsePanel } from "./ResponsePanel";
@@ -177,7 +178,7 @@ function App() {
 
   const workspace = useWorkspace();
   const preferences = usePreferences();
-  const [utility, setUtility] = useState<"environment" | "history" | "exchange" | "curl" | null>(null);
+  const [utility, setUtility] = useState<"environment" | "history" | "exchange" | "curl" | "mcp" | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [opened, setOpened] = useState<OpenedRequest | null>(null);
   const [saveError, setSaveError] = useState("");
@@ -491,6 +492,7 @@ function App() {
           <button className="button subtle-button" type="button" disabled={workspace.busy || preferences.busy} onClick={() => setUtility("exchange")}>가져오기 · 내보내기</button>
           <button className="button subtle-button" type="button" onClick={() => setUtility("environment")}>환경 관리</button>
           <button className="button subtle-button" type="button" onClick={() => setUtility("history")}>실행 이력</button>
+          <button className="button subtle-button" type="button" onClick={() => setUtility("mcp")}>AI 연결 (MCP)</button>
           <div className="workspace-view-controls">
             <Dropdown
               label="화면 테마"
@@ -734,6 +736,7 @@ function App() {
           setUtility(null);
           goTo(() => startDraft(loadEditor({ request, tests: [] }, "", destination?.id ?? null)));
         }} />}
+      {utility === "mcp" && <McpDialog onDismiss={() => setUtility(null)} />}
       {utility === "environment" && <EnvironmentDialog preferences={preferences} onDismiss={() => setUtility(null)} />}
       {utility === "history" && (
         <HistoryDialog onDismiss={() => setUtility(null)} onOpen={(id) => {

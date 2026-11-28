@@ -15,14 +15,14 @@ pub(crate) type StoreResult<T> = Result<T, String>;
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Definition {
-    request: RequestDraft,
+    pub(crate) request: RequestDraft,
     #[serde(default)]
-    tests: Vec<Assertion>,
+    pub(crate) tests: Vec<Assertion>,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum ItemKind {
+pub(crate) enum ItemKind {
     Collection,
     Folder,
     Request,
@@ -41,12 +41,12 @@ impl ItemKind {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Item {
-    id: i64,
-    parent_id: Option<i64>,
-    kind: ItemKind,
-    name: String,
-    revision: i64,
-    definition: Option<Definition>,
+    pub(crate) id: i64,
+    pub(crate) parent_id: Option<i64>,
+    pub(crate) kind: ItemKind,
+    pub(crate) name: String,
+    pub(crate) revision: i64,
+    pub(crate) definition: Option<Definition>,
 }
 
 #[derive(Deserialize)]
@@ -105,8 +105,8 @@ pub(crate) enum Mutation {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MutationResult {
-    items: Vec<Item>,
-    affected_id: Option<i64>,
+    pub(crate) items: Vec<Item>,
+    pub(crate) affected_id: Option<i64>,
 }
 
 pub(crate) fn storage_error(_: impl std::error::Error) -> String {
@@ -119,7 +119,7 @@ pub(crate) fn connect(path: &Path) -> StoreResult<Connection> {
         .map_err(storage_error)?;
     db.pragma_update(None, "foreign_keys", true)
         .map_err(storage_error)?;
-    if schema_version(&db)? < 3 {
+    if schema_version(&db)? < 4 {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
@@ -135,6 +135,10 @@ pub(crate) fn connect(path: &Path) -> StoreResult<Connection> {
             tx.execute_batch(include_str!("migrations/003-unset-secrets.sql"))
                 .map_err(storage_error)?;
         }
+        if schema_version(&tx)? == 3 {
+            tx.execute_batch(include_str!("migrations/004-mcp.sql"))
+                .map_err(storage_error)?;
+        }
         tx.commit().map_err(storage_error)?;
     }
     Ok(db)
@@ -144,7 +148,7 @@ fn schema_version(db: &Connection) -> StoreResult<i64> {
     let version = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(storage_error)?;
-    if !(0..=3).contains(&version) {
+    if !(0..=4).contains(&version) {
         return Err("이 저장소는 현재 앱보다 새로운 버전에서 생성되었습니다.".into());
     }
     Ok(version)
@@ -156,7 +160,7 @@ pub(crate) fn db_path(app: &AppHandle) -> StoreResult<PathBuf> {
     Ok(directory.join("workspace.sqlite3"))
 }
 
-fn items(db: &Connection) -> StoreResult<Vec<Item>> {
+pub(crate) fn items(db: &Connection) -> StoreResult<Vec<Item>> {
     let mut stmt = db
         .prepare(
             "SELECT id, parent_id, kind, name, revision, definition
@@ -302,7 +306,7 @@ fn reorder(db: &Connection, id: i64, direction: Direction) -> StoreResult<()> {
     Ok(())
 }
 
-fn mutate(db: &mut Connection, change: Mutation) -> StoreResult<MutationResult> {
+pub(crate) fn mutate(db: &mut Connection, change: Mutation) -> StoreResult<MutationResult> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage_error)?;
@@ -460,7 +464,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workspace.sqlite3");
         let mut db = connect(&path).unwrap();
-        assert_eq!(schema_version(&db).unwrap(), 3);
+        assert_eq!(schema_version(&db).unwrap(), 4);
         let collection = apply(
             &mut db,
             Mutation::CreateCollection {
@@ -632,7 +636,7 @@ mod tests {
         drop(old);
 
         let db = connect(&path).unwrap();
-        assert_eq!(schema_version(&db).unwrap(), 3);
+        assert_eq!(schema_version(&db).unwrap(), 4);
         let reopened = items(&db).unwrap();
         let reopened = reopened[1].definition.as_ref().unwrap();
         assert!(matches!(

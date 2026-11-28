@@ -58,7 +58,7 @@ pub(crate) struct Entry {
     elapsed_ms: i64,
 }
 
-fn list(db: &Connection) -> StoreResult<Vec<Entry>> {
+pub(crate) fn list(db: &Connection) -> StoreResult<Vec<Entry>> {
     let mut stmt = db
         .prepare(
             "SELECT id, request_id, started_at_ms, method, host, status, error_kind, elapsed_ms

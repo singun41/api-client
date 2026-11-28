@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Assertion } from "./assertions";
 import type { RequestDraft } from "./http";
@@ -59,6 +60,12 @@ export function useWorkspace() {
   }, []);
 
   useEffect(() => { void reload(); }, [reload]);
+
+  // MCP로 AI가 컬렉션을 바꾸면 사이드바를 새로 읽습니다.
+  useEffect(() => {
+    const unlisten = listen("workspace-changed", () => { void reload(); });
+    return () => { void unlisten.then((stop) => stop()); };
+  }, [reload]);
 
   async function change(change: Mutation) {
     if (inFlight.current) return null;

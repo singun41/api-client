@@ -1,10 +1,12 @@
 use reqwest::header::HeaderName;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use crate::http_contract::{HttpResponse, ResponseBody};
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+/// status: 상태 코드, time: 응답 시간(ms 이하), contains: 본문 문자열 포함, header: 헤더 값, json: JSON 필드 값
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum AssertionKind {
     Status,
@@ -14,10 +16,13 @@ pub(crate) enum AssertionKind {
     Json,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+/// 응답 검증 조건입니다.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct Assertion {
     pub kind: AssertionKind,
+    /// header이면 헤더 이름, json이면 `user.name`·`items[0].id` 같은 경로입니다. 나머지 종류는 빈 문자열입니다.
     pub target: String,
+    /// status: `200`, time: `500`, contains: 찾을 문자열, header: 헤더 값, json: JSON 리터럴(문자열은 `"\"ok\""`처럼 큰따옴표 포함)
     pub expected: String,
 }
 

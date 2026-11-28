@@ -56,7 +56,7 @@ export function isXmlMediaType(mediaType: string | undefined) {
 }
 
 export interface RequestError {
-  kind: "input" | "connection" | "tls" | "timeout" | "cancelled" | "transport" | "credential";
+  kind: "input" | "connection" | "tls" | "timeout" | "cancelled" | "transport" | "credential" | "policy";
   message: string;
   field?: string;
 }

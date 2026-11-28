@@ -11,21 +11,21 @@ use crate::{
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Settings {
-    environments: Vec<Environment>,
-    active_environment_id: Option<i64>,
+    pub(crate) environments: Vec<Environment>,
+    pub(crate) active_environment_id: Option<i64>,
     theme: String,
     cleanup_pending: bool,
 }
 
 #[derive(Serialize)]
-struct Environment {
+pub(crate) struct Environment {
     id: i64,
     name: String,
     variables: Vec<PublicVariable>,
 }
 
 #[derive(Serialize)]
-struct PublicVariable {
+pub(crate) struct PublicVariable {
     unset: bool,
     name: String,
     value: Option<String>,
@@ -121,7 +121,7 @@ fn environment_name(name: &str) -> StoreResult<&str> {
     }
 }
 
-fn state(db: &Connection) -> StoreResult<Settings> {
+pub(crate) fn state(db: &Connection) -> StoreResult<Settings> {
     let (active_environment_id, theme) = db
         .query_row(
             "SELECT active_environment_id, theme FROM app_settings WHERE singleton = 1",

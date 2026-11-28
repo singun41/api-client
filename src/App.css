@@ -594,6 +594,28 @@ button:disabled { opacity: .55; cursor: default; }
 .settings-confirm button, .history-actions button { margin: 3px 5px 0 0; }
 .history-list { max-height: 48vh; overflow: auto; }
 .response-pane > .body-note { margin: 8px; }
+.mcp-status-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.mcp-status { padding: 3px 8px; border-radius: 5px; background: var(--status-surface); color: var(--status-text); font-size: 13px; font-weight: 650; }
+.mcp-status[data-state="running"] { background: var(--success-surface); color: var(--success-text); }
+.mcp-status[data-state="failed"] { background: var(--danger-surface); color: var(--danger-text); }
+.mcp-status code { font: 12px var(--code); }
+.mcp-methods { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: 6px; }
+.mcp-methods code, .mcp-method-options code { font: 600 12px var(--code); }
+.mcp-method-options { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; border: 0; }
+.mcp-method-options legend { margin-bottom: 4px; padding: 0; font-weight: 650; }
+.preferences-body .mcp-method-options .checkbox-label { font-weight: 400; }
+.mcp-connection { display: grid; gap: 6px; }
+.mcp-command {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--input-surface);
+  font: 12px/1.55 var(--code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 
 @media (max-width: 640px) {
   .request-storage { grid-template-columns: repeat(2, minmax(0, 1fr)); }

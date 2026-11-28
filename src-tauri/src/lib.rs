@@ -3,6 +3,7 @@ mod credentials;
 mod history;
 mod http_client;
 mod http_contract;
+mod mcp;
 mod request_setup;
 mod settings;
 mod workspace;
@@ -10,7 +11,7 @@ mod workspace;
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tokio_util::sync::CancellationToken;
 
 use assertions::{Assertion, AssertionResult};
@@ -104,20 +105,31 @@ async fn send_request(
     execution_id: String,
     input: RunInput,
     app: AppHandle,
-    client: State<'_, reqwest::Client>,
     executions: State<'_, Executions>,
 ) -> Result<RequestRun, RequestError> {
     let execution = executions.start(&execution_id)?;
+    run_request(&app, &execution.token, input, None).await
+}
+
+/// 환경 변수를 적용해 요청을 보내고, 실행 이력을 남긴 뒤 검증 결과를 돌려줍니다.
+/// `allowlist`가 있으면 변수 치환을 마친 최종 URL과 메서드를 전송 직전에 검사합니다.
+pub(crate) async fn run_request(
+    app: &AppHandle,
+    token: &CancellationToken,
+    input: RunInput,
+    allowlist: Option<mcp::Allowlist>,
+) -> Result<RequestRun, RequestError> {
     let RunInput {
         mut request,
         tests,
         environment_id,
         request_id,
     } = input;
+    let client = app.state::<reqwest::Client>().inner().clone();
     let started = Instant::now();
     let started_at_ms = history::timestamp();
     let method = request.method.as_method().to_string();
-    let path = workspace::db_path(&app).ok();
+    let path = workspace::db_path(app).ok();
     let prepare_path = path.clone();
     let credentials = credentials::SystemCredentialStore::new(&app.config().identifier);
     let preparation = tauri::async_runtime::spawn_blocking(move || {
@@ -131,18 +143,20 @@ async fn send_request(
             } else {
                 request_setup::setup(&mut request, None, &credentials, &mut host)?;
             }
+            if let Some(allowlist) = &allowlist {
+                allowlist.check(&request, host.as_deref())?;
+            }
             Ok(request)
         })();
         (host, outcome)
     });
-    let (host, request) = match execution.token.run_until_cancelled(preparation).await {
+    let (host, request) = match token.run_until_cancelled(preparation).await {
         Some(Ok(prepared)) => prepared,
         Some(Err(_)) => (None, Err(storage_unavailable())),
         None => (None, Err(cancelled())),
     };
     let outcome = match request {
-        Ok(request) => execution
-            .token
+        Ok(request) => token
             .run_until_cancelled(http_client::execute(&client, request))
             .await
             .unwrap_or_else(|| Err(cancelled())),
@@ -275,12 +289,12 @@ pub fn run() {
             .with_state_flags(tauri_plugin_window_state::StateFlags::SIZE)
             .build(),
     );
-    #[cfg(windows)]
     let builder = builder.setup(|app| {
-        use tauri::Manager;
+        #[cfg(windows)]
         if let Some(window) = app.get_webview_window("main") {
             window.with_webview(reserve_response_find_shortcut)?;
         }
+        tauri::async_runtime::spawn(mcp::restore(app.handle().clone()));
         Ok(())
     });
 
@@ -288,6 +302,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(http_client::new_client().expect("failed to initialize the HTTP client"))
         .manage(Executions::default())
+        .manage(mcp::McpServer::default())
         .invoke_handler(tauri::generate_handler![
             create_execution,
             send_request,
@@ -300,6 +315,8 @@ pub fn run() {
             settings::change_settings,
             history::load_history,
             history::delete_history,
+            mcp::load_mcp_settings,
+            mcp::change_mcp_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef, useState } from "react";
 import type { RequestError } from "./http";
 import { errorMessage } from "./preferences";
 import { WorkspaceDialog } from "./WorkspaceDialog";
@@ -17,7 +18,7 @@ interface Entry {
 
 const errorLabels: Record<RequestError["kind"], string> = {
   cancelled: "취소", connection: "연결 오류", input: "입력 오류", timeout: "시간 초과",
-  tls: "TLS 오류", transport: "전송 오류", credential: "비밀 변수 접근 오류",
+  tls: "TLS 오류", transport: "전송 오류", credential: "비밀 변수 접근 오류", policy: "MCP 허용 목록 차단",
 };
 
 export function HistoryDialog({ onDismiss, onOpen }: {
@@ -28,12 +29,15 @@ export function HistoryDialog({ onDismiss, onOpen }: {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [confirmation, setConfirmation] = useState<{ id: number | null } | null>(null);
+  const latest = useRef(0);
 
   async function load(deletion?: { id: number | null }) {
+    const request = ++latest.current;
     setBusy(true);
     setError("");
     try {
-      setEntries(await (deletion ? invoke<Entry[]>("delete_history", deletion) : invoke<Entry[]>("load_history")));
+      const next = await (deletion ? invoke<Entry[]>("delete_history", deletion) : invoke<Entry[]>("load_history"));
+      if (request === latest.current) setEntries(next);
       setConfirmation(null);
     } catch (error) {
       setError(errorMessage(error));
@@ -43,6 +47,17 @@ export function HistoryDialog({ onDismiss, onOpen }: {
   }
 
   useEffect(() => { void load(); }, []);
+
+  // MCP로 AI가 요청을 실행하면 열려 있는 이력을 조용히 새로 읽습니다.
+  useEffect(() => {
+    const unlisten = listen("history-changed", () => {
+      const request = ++latest.current;
+      void invoke<Entry[]>("load_history").then((next) => {
+        if (request === latest.current) setEntries(next);
+      }, () => {});
+    });
+    return () => { void unlisten.then((stop) => stop()); };
+  }, []);
 
   return (
     <WorkspaceDialog title="실행 이력" wide busy={busy} onDismiss={onDismiss}>

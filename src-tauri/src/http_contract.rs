@@ -1,6 +1,7 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "UPPERCASE")]
 pub(crate) enum HttpMethod {
     Get,
@@ -27,7 +28,8 @@ impl HttpMethod {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+/// 인증 설정입니다. 비밀값은 `{{name}}` 형식의 비밀 변수 참조로 넣는 것을 권장합니다.
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum AuthConfig {
     #[default]
@@ -46,23 +48,27 @@ pub(crate) enum AuthConfig {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum KeyLocation {
     Header,
     Query,
 }
 
-#[derive(Deserialize, Serialize)]
+/// 쿼리·헤더·폼 필드 한 행입니다. 값에는 `{{name}}` 환경 변수 참조를 쓸 수 있습니다.
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct RequestField {
+    /// false이면 이 행을 보내지 않습니다.
     pub enabled: bool,
     pub name: String,
     pub value: String,
+    /// URL에서 붙여넣은 원래 쿼리 조각입니다. 일반적으로 생략합니다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoded: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+/// 요청 본문입니다. 본문이 없으면 `{"kind": "none"}`을 사용합니다.
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum RequestBody {
     None,
@@ -71,11 +77,15 @@ pub(crate) enum RequestBody {
     Form { fields: Vec<RequestField> },
 }
 
-#[derive(Deserialize, Serialize)]
+/// 보낼 HTTP 요청입니다.
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct RequestDraft {
     pub method: HttpMethod,
+    /// http 또는 https URL입니다. `{{baseUrl}}/users`처럼 환경 변수를 참조할 수 있습니다.
     pub url: String,
+    /// URL 뒤에 덧붙일 쿼리 파라미터입니다. 없으면 빈 배열을 넣습니다.
     pub query: Vec<RequestField>,
+    /// 요청 헤더입니다. 없으면 빈 배열을 넣습니다.
     pub headers: Vec<RequestField>,
     pub body: RequestBody,
     #[serde(default)]
@@ -119,6 +129,8 @@ pub(crate) enum ErrorKind {
     Cancelled,
     Transport,
     Credential,
+    /// MCP 허용 호스트 목록에 없는 요청입니다.
+    Policy,
 }
 
 impl ErrorKind {
@@ -131,6 +143,7 @@ impl ErrorKind {
             Self::Cancelled => "cancelled",
             Self::Transport => "transport",
             Self::Credential => "credential",
+            Self::Policy => "policy",
         }
     }
 }
