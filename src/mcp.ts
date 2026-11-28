@@ -49,6 +49,19 @@ export function mcpJsonConfig(port: number, token: string) {
   }, null, 2);
 }
 
+/** Claude Desktop은 stdio 서버만 실행하므로 mcp-remote로 HTTP 서버에 중계합니다. */
+export function claudeDesktopConfig(port: number, token: string) {
+  return JSON.stringify({
+    mcpServers: {
+      "api-client": {
+        command: "npx",
+        args: ["-y", "mcp-remote", mcpEndpoint(port), "--header", "Authorization: Bearer ${AUTH_TOKEN}"],
+        env: { AUTH_TOKEN: token },
+      },
+    },
+  }, null, 2);
+}
+
 export function useMcpSettings() {
   const [settings, setSettings] = useState<McpSettings | null>(null);
   const [issuedToken, setIssuedToken] = useState<string | null>(null);

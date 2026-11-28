@@ -53,6 +53,24 @@ JSON과 XML 응답의 본문은 **서식**과 **원문** 보기로 전환할 수
 
 허용 목록은 환경 변수를 치환한 최종 URL과 메서드로 검사합니다. 차단된 요청은 실행 이력에 **MCP 허용 목록 차단**으로 남습니다.
 
+### Claude Desktop에서 사용하기
+
+Claude Desktop의 설정 파일은 로컬 프로그램(stdio) 방식의 MCP 서버를 실행하므로, [`mcp-remote`](https://github.com/geelen/mcp-remote)를 중계 프로그램으로 사용합니다. Node.js가 필요합니다. `~/Library/Application Support/Claude/claude_desktop_config.json`을 백업한 뒤 `mcpServers`에 다음 항목을 추가하고, Claude Desktop을 `⌘Q`로 종료했다가 다시 엽니다.
+
+```json
+{
+  "mcpServers": {
+    "api-client": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:47823/mcp", "--header", "Authorization: Bearer ${AUTH_TOKEN}"],
+      "env": { "AUTH_TOKEN": "<발급받은 토큰>" }
+    }
+  }
+}
+```
+
+Claude Desktop이 `npx`를 찾지 못하면 `which npx`로 확인한 절대 경로를 `command`에 넣으세요. 토큰은 설정 파일에 평문으로 저장되며, 앱이 켜져 있을 때만 연결됩니다. 앱의 **JSON 설정 복사**는 Claude Code의 `.mcp.json` 형식입니다.
+
 | 도구 | 설명 |
 | --- | --- |
 | `list_workspace` | 컬렉션·폴더·요청 트리(ID, 메서드, URL) |

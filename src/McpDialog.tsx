@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import type { HttpMethod } from "./http";
 import {
-  claudeCodeCommand, mcpEndpoint, mcpJsonConfig, mcpMethods, useMcpSettings,
+  claudeCodeCommand, claudeDesktopConfig, mcpEndpoint, mcpJsonConfig, mcpMethods, useMcpSettings,
   type AllowedHost, type McpSettings,
 } from "./mcp";
 import { WorkspaceDialog } from "./WorkspaceDialog";
@@ -33,11 +33,31 @@ export function McpDialog({ onDismiss }: { onDismiss: () => void }) {
           </p>
           <ol>
             <li><strong>MCP 서버 사용</strong>을 켜면 접속 토큰이 발급됩니다. 토큰은 발급 직후에만 볼 수 있습니다.</li>
-            <li>표시된 명령을 복사해 터미널에서 실행하거나, JSON 설정을 AI 클라이언트의 MCP 설정에 붙여넣습니다.</li>
+            <li>
+              Claude Code는 표시된 명령을 복사해 터미널에서 실행합니다. <strong>JSON 설정 복사</strong>는 <code>.mcp.json</code>처럼
+              HTTP 서버 주소와 헤더를 지원하는 클라이언트용입니다. Claude Desktop은 아래 방법을 사용하세요.
+            </li>
             <li>AI가 호출할 호스트를 <strong>허용 호스트</strong>에 추가하고 호스트마다 허용할 메서드를 고릅니다. 목록에 없는 요청은 보내지 않습니다.</li>
           </ol>
           <p>
             비밀 변수의 값은 AI에게 전달되지 않습니다. 다만 API 응답 본문과 헤더는 그대로 전달되므로, 민감한 값을 돌려주는 API는 허용하지 마세요.
+          </p>
+          <h4>Claude Desktop에서 사용하기</h4>
+          <p>
+            Claude Desktop의 설정 파일은 로컬 프로그램 방식의 MCP 서버를 실행합니다. <code>mcp-remote</code>를 중계 프로그램으로 실행해
+            이 앱의 서버에 연결합니다. Node.js가 설치되어 있어야 합니다.
+          </p>
+          <ol>
+            <li>
+              <code>~/Library/Application Support/Claude/claude_desktop_config.json</code>을 백업한 뒤,{" "}
+              <code>mcpServers</code> 안에 아래 항목을 추가하고 토큰 자리에 발급받은 토큰을 넣습니다.
+            </li>
+            <li>Claude Desktop을 <kbd>⌘Q</kbd>로 완전히 종료했다가 다시 엽니다.</li>
+          </ol>
+          <pre className="mcp-command">{claudeDesktopConfig(settings?.port ?? 47823, "<발급받은 토큰>")}</pre>
+          <p>
+            Claude Desktop이 <code>npx</code>를 찾지 못하면 터미널에서 <code>which npx</code>로 확인한 절대 경로를 <code>command</code>에 넣으세요.
+            토큰은 설정 파일에 그대로 저장되며, 이 앱이 켜져 있을 때만 연결됩니다.
           </p>
         </section>
         {settings && <McpSettingsBody settings={settings} mcp={mcp} />}
