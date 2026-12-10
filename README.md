@@ -151,3 +151,7 @@ CI=true APPLE_SIGNING_IDENTITY=- pnpm tauri build --ci
 | 설치용 디스크 이미지 | `dmg/api-client_0.1.0_aarch64.dmg` |
 
 이 명령은 앱에 로컬 검증용 ad-hoc 서명을 적용합니다. 다운로드로 외부 사용자에게 배포할 패키지는 Developer ID 서명과 Apple 공증을 적용한 빌드를 사용합니다. [Tauri macOS 서명과 공증](https://v2.tauri.app/distribute/sign/macos/)
+
+## 라이선스
+
+[MIT 라이선스](LICENSE)로 배포합니다.
