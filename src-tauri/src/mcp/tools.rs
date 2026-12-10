@@ -158,10 +158,17 @@ fn tree(items: &[Item], parent: Option<i64>) -> Vec<Value> {
                     "url": request.map(|r| r.url.as_str()),
                 })
             }
-            kind => json!({
+            ItemKind::Collection => json!({
                 "id": item.id,
-                "kind": if kind == ItemKind::Collection { "collection" } else { "folder" },
+                "kind": "collection",
                 "name": item.name,
+                "children": tree(items, Some(item.id)),
+            }),
+            ItemKind::Folder => json!({
+                "id": item.id,
+                "kind": "folder",
+                "name": item.name,
+                "environmentId": item.environment_id,
                 "children": tree(items, Some(item.id)),
             }),
         })

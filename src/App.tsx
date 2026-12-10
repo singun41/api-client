@@ -9,6 +9,8 @@ import { Dropdown } from "./Dropdown";
 import { EnvironmentDialog } from "./EnvironmentDialog";
 import { HistoryDialog } from "./HistoryDialog";
 import { McpDialog } from "./McpDialog";
+import { PresetBar } from "./PresetBar";
+import { presetSignature, usePresets, type Preset } from "./presets";
 import { usePreferences } from "./preferences";
 import { RequestFields, toEditableField, type EditableField } from "./RequestFields";
 import { ResponsePanel } from "./ResponsePanel";
@@ -16,7 +18,7 @@ import { splitUrlQuery } from "./urlQuery";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { ZoomControls } from "./ZoomControls";
-import { storageLabel, useWorkspace, type Definition, type WorkspaceItem } from "./workspace";
+import { storageLabel, topLevelFolder, useWorkspace, type Definition, type WorkspaceItem } from "./workspace";
 import {
   cancelRequest,
   createExecution,
@@ -185,6 +187,15 @@ function App() {
   const [navigation, setNavigation] = useState<(() => void) | null>(null);
 
   const definition = useMemo(() => editorDefinition(contents), [contents]);
+  const presets = usePresets(opened?.id ?? null);
+  const presetValues = useMemo(
+    () => ({ query: definition.request.query, body: definition.request.body }),
+    [definition],
+  );
+  const matchedPreset = useMemo(() => {
+    const current = presetSignature(presetValues);
+    return presets.presets.find((preset) => presetSignature(preset.values) === current);
+  }, [presets.presets, presetValues]);
   const requestForUse = useMemo(() => {
     const { request } = definition;
     return request.headers.some(isUserAgent) ? request : { ...request, headers: [...request.headers, defaultUserAgent] };
@@ -195,6 +206,13 @@ function App() {
   const destinations = workspace.items.filter(({ kind }) => kind !== "request");
   const selected = workspace.items.find(({ id }) => id === selectedId);
   const saved = workspace.items.find(({ id }) => id === opened?.id);
+  // 저장된 요청과 다른 곳이 보관한 값과 같은 쿼리·본문뿐이면, 다른 요청으로 이동해도 잃는 내용이 없습니다.
+  const onlyPresetApplied = useMemo(() => {
+    if (!dirty || !matchedPreset || !opened || !saved?.definition || saved.revision !== opened.revision) return false;
+    const stored = editorDefinition(loadEditor(saved.definition, "", null)).request;
+    const restored = { ...definition, request: { ...definition.request, query: stored.query, body: stored.body } };
+    return signature(requestName, restored) === opened.snapshot;
+  }, [dirty, matchedPreset, opened, saved, definition, requestName]);
   const savedParent = destinations.find(({ id }) => id === saved?.parentId);
   const suggestedDestination = selected?.kind === "request" ? selected.parentId : selected?.id;
   const destination = destinations.find(({ id }) => id === destinationId)
@@ -265,6 +283,17 @@ function App() {
     clearInputError();
   }
 
+  // 보관한 쿼리 파라미터와 본문만 바꾸고, URL·헤더·인증·테스트는 그대로 둡니다.
+  function applyPreset({ values: { query, body } }: Preset) {
+    updateEditor({
+      query: query.map(toEditableField),
+      bodyKind: body.kind,
+      ...(body.kind === "form" ? { form: body.fields.map(toEditableField) } : {}),
+      ...(body.kind === "json" || body.kind === "text" ? { bodyText: { ...bodyText, [body.kind]: body.text } } : {}),
+    });
+    clearInputError();
+  }
+
   function handleUrlPaste(event: ClipboardEvent<HTMLInputElement>) {
     const pasted = splitUrlQuery(event.clipboardData.getData("text/plain"));
     if (!pasted) return;
@@ -304,7 +333,7 @@ function App() {
 
   function goTo(next: () => void) {
     if (workspace.busy) return;
-    if (opened && dirty) {
+    if (opened && dirty && !onlyPresetApplied) {
       setNavigation(() => next);
       return;
     }
@@ -312,12 +341,38 @@ function App() {
     next();
   }
 
+  function activateEnvironment(id: number | null) {
+    void preferences.sync({ kind: "setActive", id }).then((settings) => {
+      if (settings) {
+        setExecutionState((current) => current?.state === "error" && (
+          current.error.kind === "input" || current.error.kind === "credential"
+        ) ? null : current);
+      }
+    });
+  }
+
+  // 항목이 속한 최상위 폴더에 지정된 환경입니다. 지정이 없거나 이미 활성 환경이면 undefined입니다.
+  function folderEnvironment(id: number) {
+    const environmentId = topLevelFolder(id, workspace.items)?.environmentId;
+    const { activeEnvironmentId, environments } = preferences.settings;
+    if (environmentId == null || environmentId === activeEnvironmentId) return undefined;
+    return environments.some((environment) => environment.id === environmentId) ? environmentId : undefined;
+  }
+
+  function applyFolderEnvironment(id: number) {
+    const environmentId = folderEnvironment(id);
+    if (environmentId !== undefined) activateEnvironment(environmentId);
+  }
+
   function openSavedRequest(item: WorkspaceItem) {
     const stored = item.definition;
     if (!stored) return;
+    // 미저장 변경 확인에서 편집을 계속하면 환경도 그대로 둡니다.
+    const environmentId = folderEnvironment(item.id);
     goTo(() => {
       const next = loadEditor(stored, item.name, item.parentId);
       openEditor(next, { id: item.id, revision: item.revision, snapshot: signature(item.name, editorDefinition(next)) });
+      if (environmentId !== undefined) activateEnvironment(environmentId);
     });
   }
 
@@ -479,15 +534,7 @@ function App() {
               { value: "", label: "활성 환경 없음" },
               ...preferences.settings.environments.map(({ id, name }) => ({ value: id, label: name })),
             ]}
-            onChange={(id) => {
-              void preferences.sync({ kind: "setActive", id: id === "" ? null : id }).then((settings) => {
-                if (settings) {
-                  setExecutionState((current) => current?.state === "error" && (
-                    current.error.kind === "input" || current.error.kind === "credential"
-                  ) ? null : current);
-                }
-              });
-            }}
+            onChange={(id) => activateEnvironment(id === "" ? null : id)}
           />
           <button className="button subtle-button" type="button" disabled={workspace.busy || preferences.busy} onClick={() => setUtility("exchange")}>가져오기 · 내보내기</button>
           <button className="button subtle-button" type="button" onClick={() => setUtility("environment")}>환경 관리</button>
@@ -513,6 +560,7 @@ function App() {
       <div className="workspace-main">
         <WorkspaceSidebar
           workspace={workspace}
+          environments={preferences.settings.environments}
           drafts={drafts.map((draft) => {
             const current = draft.id === draftId ? contents : draft.contents;
             return { id: draft.id, name: current.requestName.trim() || "새 요청 " + draft.id, method: current.method };
@@ -527,9 +575,18 @@ function App() {
           onSelect={(item) => {
             if (item.kind !== "request" || (item.id === opened?.id && item.revision === opened.revision)) {
               setSelectedId(item.id);
+              applyFolderEnvironment(item.id);
               return;
             }
             openSavedRequest(item);
+          }}
+          onEnvironmentAssigned={(folder) => {
+            // 지정한 폴더 안에서 작업 중이면 바로 그 환경으로 전환합니다.
+            const current = selectedId ?? opened?.id;
+            if (current !== undefined && topLevelFolder(current, workspace.items)?.id === folder.id
+              && folder.environmentId !== null && folder.environmentId !== preferences.settings.activeEnvironmentId) {
+              activateEnvironment(folder.environmentId);
+            }
           }}
           onRemoved={(ids) => {
             clearResponses(ids);
@@ -572,7 +629,7 @@ function App() {
                   </button>
                   <button className="button secondary-button" disabled={workspace.busy} type="button" onClick={() => { void saveEditor(); }}>요청 저장</button>
                 </div>
-                <span role="status">{draftId ? "임시 요청" : dirty ? "미저장 변경" : opened ? "저장됨" : ""}</span>
+                <span role="status">{draftId ? "임시 요청" : onlyPresetApplied ? "저장된 값 적용" : dirty ? "미저장 변경" : opened ? "저장됨" : ""}</span>
               </div>
               {saveError && <p className="danger-text" role="alert">{saveError}</p>}
             </div>
@@ -616,6 +673,7 @@ function App() {
                 <button ref={curlButtonRef} className="button subtle-button" type="button" aria-haspopup="dialog" disabled={!url.trim()}
                   onClick={() => setUtility("curl")}>cURL</button>
               </div>
+              <PresetBar store={presets} available={opened !== null} matched={matchedPreset} current={presetValues} onApply={applyPreset} />
               <div className="pane-tabs" aria-label="요청 편집 항목" role="group">
                 {editors.map(({ id, label }) => (
                   <button key={id} type="button" aria-pressed={editor === id} onClick={() => updateEditor({ editor: id })}>

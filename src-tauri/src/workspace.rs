@@ -47,6 +47,8 @@ pub(crate) struct Item {
     pub(crate) name: String,
     pub(crate) revision: i64,
     pub(crate) definition: Option<Definition>,
+    /// 컬렉션 바로 아래 폴더에 지정한 환경입니다. 이 폴더나 하위 항목을 선택하면 활성 환경이 됩니다.
+    pub(crate) environment_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +102,10 @@ pub(crate) enum Mutation {
         id: i64,
         descendants: Vec<i64>,
     },
+    SetEnvironment {
+        id: i64,
+        environment_id: Option<i64>,
+    },
 }
 
 #[derive(Serialize)]
@@ -119,7 +125,7 @@ pub(crate) fn connect(path: &Path) -> StoreResult<Connection> {
         .map_err(storage_error)?;
     db.pragma_update(None, "foreign_keys", true)
         .map_err(storage_error)?;
-    if schema_version(&db)? < 4 {
+    if schema_version(&db)? < 6 {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
@@ -139,6 +145,14 @@ pub(crate) fn connect(path: &Path) -> StoreResult<Connection> {
             tx.execute_batch(include_str!("migrations/004-mcp.sql"))
                 .map_err(storage_error)?;
         }
+        if schema_version(&tx)? == 4 {
+            tx.execute_batch(include_str!("migrations/005-folder-environment.sql"))
+                .map_err(storage_error)?;
+        }
+        if schema_version(&tx)? == 5 {
+            tx.execute_batch(include_str!("migrations/006-request-presets.sql"))
+                .map_err(storage_error)?;
+        }
         tx.commit().map_err(storage_error)?;
     }
     Ok(db)
@@ -148,7 +162,7 @@ fn schema_version(db: &Connection) -> StoreResult<i64> {
     let version = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(storage_error)?;
-    if !(0..=4).contains(&version) {
+    if !(0..=6).contains(&version) {
         return Err("이 저장소는 현재 앱보다 새로운 버전에서 생성되었습니다.".into());
     }
     Ok(version)
@@ -163,7 +177,7 @@ pub(crate) fn db_path(app: &AppHandle) -> StoreResult<PathBuf> {
 pub(crate) fn items(db: &Connection) -> StoreResult<Vec<Item>> {
     let mut stmt = db
         .prepare(
-            "SELECT id, parent_id, kind, name, revision, definition
+            "SELECT id, parent_id, kind, name, revision, definition, environment_id
          FROM workspace_items ORDER BY parent_id, position, id",
         )
         .map_err(storage_error)?;
@@ -188,6 +202,7 @@ pub(crate) fn items(db: &Connection) -> StoreResult<Vec<Item>> {
                 .map(serde_json::from_str)
                 .transpose()
                 .map_err(storage_error)?,
+            environment_id: row.get(6).map_err(storage_error)?,
         });
     }
     Ok(result)
@@ -374,13 +389,15 @@ pub(crate) fn mutate(db: &mut Connection, change: Mutation) -> StoreResult<Mutat
             ).optional().map_err(storage_error)?.ok_or_else(missing)?;
             let draft: Definition = serde_json::from_str(&definition).map_err(storage_error)?;
             crate::request_setup::validate_storage(db, &draft.request)?;
-            Some(insert(
+            let copy = insert(
                 db,
                 Some(parent),
                 ItemKind::Request,
                 &(name + " 복사본"),
                 Some(&definition),
-            )?)
+            )?;
+            crate::presets::copy(db, id, copy)?;
+            Some(copy)
         }
         Mutation::Move { id, parent_id } => {
             let (current, kind, _) = item_location(db, id)?;
@@ -413,6 +430,27 @@ pub(crate) fn mutate(db: &mut Connection, change: Mutation) -> StoreResult<Mutat
             db.execute("DELETE FROM workspace_items WHERE id = ?1", [id])
                 .map_err(storage_error)?;
             None
+        }
+        Mutation::SetEnvironment { id, environment_id } => {
+            let (parent, kind, _) = item_location(db, id)?;
+            let top_level = match parent {
+                Some(parent) if kind == "folder" => item_location(db, parent)?.1 == "collection",
+                _ => false,
+            };
+            if !top_level {
+                return Err("환경은 컬렉션 바로 아래 폴더에만 지정할 수 있습니다.".into());
+            }
+            if let Some(environment) = environment_id
+                && !crate::settings::environment_exists(db, environment)?
+            {
+                return Err("환경을 찾을 수 없습니다. 환경 목록을 다시 확인하세요.".into());
+            }
+            db.execute(
+                "UPDATE workspace_items SET environment_id = ?1 WHERE id = ?2",
+                params![environment_id, id],
+            )
+            .map_err(storage_error)?;
+            Some(id)
         }
     };
     let items = items(db)?;
@@ -464,7 +502,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workspace.sqlite3");
         let mut db = connect(&path).unwrap();
-        assert_eq!(schema_version(&db).unwrap(), 4);
+        assert_eq!(schema_version(&db).unwrap(), 6);
         let collection = apply(
             &mut db,
             Mutation::CreateCollection {
@@ -583,6 +621,56 @@ mod tests {
     }
 
     #[test]
+    fn assigns_environments_only_to_top_level_folders() {
+        let mut db = connect(Path::new(":memory:")).unwrap();
+        db.execute("INSERT INTO environments (id, name) VALUES (7, 'Dev')", [])
+            .unwrap();
+        let collection = apply(
+            &mut db,
+            Mutation::CreateCollection {
+                name: "Examples".into(),
+            },
+        );
+        let folder = apply(
+            &mut db,
+            Mutation::CreateFolder {
+                parent_id: collection,
+                name: "Users".into(),
+            },
+        );
+        let request = apply(
+            &mut db,
+            Mutation::SaveNew {
+                parent_id: folder,
+                name: "List".into(),
+                definition: definition(),
+            },
+        );
+        let environment = |db: &Connection, id: i64| {
+            items(db)
+                .unwrap()
+                .into_iter()
+                .find(|item| item.id == id)
+                .unwrap()
+                .environment_id
+        };
+        for (id, environment_id) in [(collection, Some(7)), (request, Some(7)), (folder, Some(8))] {
+            assert!(mutate(&mut db, Mutation::SetEnvironment { id, environment_id }).is_err());
+        }
+        apply(
+            &mut db,
+            Mutation::SetEnvironment {
+                id: folder,
+                environment_id: Some(7),
+            },
+        );
+        assert_eq!(environment(&db, folder), Some(7));
+        db.execute("DELETE FROM environments WHERE id = 7", [])
+            .unwrap();
+        assert_eq!(environment(&db, folder), None);
+    }
+
+    #[test]
     fn reordering_rolls_back_a_partial_swap() {
         let mut db = connect(Path::new(":memory:")).unwrap();
         let first = apply(
@@ -636,7 +724,7 @@ mod tests {
         drop(old);
 
         let db = connect(&path).unwrap();
-        assert_eq!(schema_version(&db).unwrap(), 4);
+        assert_eq!(schema_version(&db).unwrap(), 6);
         let reopened = items(&db).unwrap();
         let reopened = reopened[1].definition.as_ref().unwrap();
         assert!(matches!(

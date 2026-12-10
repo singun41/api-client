@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Dropdown } from "./Dropdown";
 import type { HttpMethod } from "./http";
-import { storageLabel, type useWorkspace, type WorkspaceItem } from "./workspace";
+import { isTopLevelFolder, storageLabel, type useWorkspace, type WorkspaceItem } from "./workspace";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 
 type DraftItem = { id: string; name: string; method: HttpMethod };
@@ -30,10 +30,11 @@ function storeCollapsed(ids: Set<number>) {
 type EditorDialog =
   | { kind: "collection" }
   | { kind: "deleteDraft"; draft: DraftItem }
-  | { kind: "folder" | "rename" | "move" | "delete"; item: WorkspaceItem };
+  | { kind: "folder" | "rename" | "move" | "delete" | "environment"; item: WorkspaceItem };
 
 interface Props {
   workspace: ReturnType<typeof useWorkspace>;
+  environments: { id: number; name: string }[];
   drafts: DraftItem[];
   selectedDraftId: string | null;
   selectedId: number | null;
@@ -44,15 +45,18 @@ interface Props {
   onOpenDraft: (id: string) => void;
   onRemoveDraft: (id: string) => void;
   onRemoved: (ids: number[]) => void;
+  onEnvironmentAssigned: (folder: WorkspaceItem) => void;
 }
 
 export function WorkspaceSidebar({
-  workspace, drafts, selectedDraftId, selectedId, openedId, dirty, onSelect, onSelectId, onOpenDraft, onRemoveDraft, onRemoved,
+  workspace, environments, drafts, selectedDraftId, selectedId, openedId, dirty, onSelect, onSelectId, onOpenDraft, onRemoveDraft,
+  onRemoved, onEnvironmentAssigned,
 }: Props) {
   const { items, busy, change, error, reload } = workspace;
   const [dialog, setDialog] = useState<EditorDialog | null>(null);
   const [name, setName] = useState("");
   const [destination, setDestination] = useState("");
+  const [environmentChoice, setEnvironmentChoice] = useState<number | "">("");
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const revealed = useRef<{ openedId: number | null; selectedId: number | null }>({ openedId: null, selectedId: null });
   const children = new Map<number | null, WorkspaceItem[]>();
@@ -116,6 +120,7 @@ export function WorkspaceSidebar({
           const count = children.get(item.id)?.length ?? 0;
           const expanded = !collapsed.has(item.id);
           const requests = container && !expanded ? descendants(item.id).filter(({ kind }) => kind === "request").length : 0;
+          const environment = item.kind === "folder" ? environmentOf(item) : undefined;
           return (
             <li key={item.id}>
               <div className="tree-row">
@@ -144,6 +149,11 @@ export function WorkspaceSidebar({
                 >
                   {item.definition && <span className="tree-method" data-http-method={item.definition.request.method}>{item.definition.request.method}</span>}
                   <span>{item.name}</span>
+                  {environment && (
+                    <span className="tree-environment" title={"선택하면 ‘" + environment.name + "’ 환경으로 전환합니다."}>
+                      {environment.name}
+                    </span>
+                  )}
                   {container && !expanded && <span className="tree-count" aria-label={"요청 " + requests + "개"} title={"요청 " + requests + "개"}>{requests}</span>}
                 </button>
               </div>
@@ -155,9 +165,15 @@ export function WorkspaceSidebar({
     );
   }
 
+  // 삭제된 환경을 가리키는 지정은 저장소에서 비워지므로, 아직 다시 읽지 않았더라도 없는 환경은 표시하지 않습니다.
+  function environmentOf(item: WorkspaceItem) {
+    return item.environmentId === null ? undefined : environments.find(({ id }) => id === item.environmentId);
+  }
+
   function open(next: EditorDialog) {
     setName(next.kind === "rename" ? next.item.name : "");
     setDestination("");
+    setEnvironmentChoice(next.kind === "environment" ? environmentOf(next.item)?.id ?? "" : "");
     setDialog(next);
   }
 
@@ -185,6 +201,13 @@ export function WorkspaceSidebar({
     } else if (dialog.kind === "move") {
       if (!destination) return;
       if (!await change({ kind: "move", id: dialog.item.id, parentId: Number(destination) })) return;
+    } else if (dialog.kind === "environment") {
+      const result = await change({
+        kind: "setEnvironment", id: dialog.item.id, environmentId: environmentChoice === "" ? null : environmentChoice,
+      });
+      const folder = result?.items.find(({ id }) => id === dialog.item.id);
+      if (!folder) return;
+      onEnvironmentAssigned(folder);
     } else {
       if (!name.trim()) return;
       const result = await change(dialog.kind === "collection"
@@ -199,7 +222,7 @@ export function WorkspaceSidebar({
   }
 
   const titles = {
-    collection: "컬렉션 추가", folder: "폴더 추가", rename: "이름 변경", move: "요청 이동", delete: "항목 삭제",
+    collection: "컬렉션 추가", folder: "폴더 추가", rename: "이름 변경", move: "요청 이동", delete: "항목 삭제", environment: "폴더 환경 지정",
     deleteDraft: "임시 요청 삭제",
   };
 
@@ -250,6 +273,9 @@ export function WorkspaceSidebar({
           ) : (
             <button type="button" disabled={busy} onClick={() => open({ kind: "rename", item: selected })}>이름 변경</button>
           )}
+          {isTopLevelFolder(selected, items) && (
+            <button type="button" disabled={busy} onClick={() => open({ kind: "environment", item: selected })}>환경 지정</button>
+          )}
           <button type="button" disabled={busy || position < 1} onClick={() => { void change({ kind: "reorder", id: selected.id, direction: "up" }); }}>위로</button>
           <button type="button" disabled={busy || position >= siblings.length - 1} onClick={() => { void change({ kind: "reorder", id: selected.id, direction: "down" }); }}>아래로</button>
           <button type="button" className="danger-text" disabled={busy} onClick={() => open({ kind: "delete", item: selected })}>삭제</button>
@@ -290,6 +316,24 @@ export function WorkspaceSidebar({
                   onChange={setDestination}
                 />
               </div>
+            ) : dialog.kind === "environment" ? (
+              <>
+                <p>‘{dialog.item.name}’ 폴더나 그 안의 항목을 선택하면 지정한 환경이 활성 환경으로 선택됩니다.</p>
+                <div className="dropdown-field">
+                  <span>환경</span>
+                  <Dropdown
+                    autoFocus
+                    label="폴더 환경"
+                    value={environmentChoice}
+                    options={[
+                      { value: "", label: "지정 안 함" },
+                      ...environments.map(({ id, name }) => ({ value: id, label: name })),
+                    ]}
+                    onChange={setEnvironmentChoice}
+                  />
+                </div>
+                {environments.length === 0 && <p className="muted">‘환경 관리’에서 환경을 먼저 추가하세요.</p>}
+              </>
             ) : (
               <label>
                 이름

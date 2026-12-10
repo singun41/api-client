@@ -16,6 +16,8 @@ export interface WorkspaceItem {
   name: string;
   revision: number;
   definition: Definition | null;
+  /** 컬렉션 바로 아래 폴더에 지정한 환경입니다. */
+  environmentId: number | null;
 }
 
 type Mutation =
@@ -27,7 +29,8 @@ type Mutation =
   | { kind: "duplicate"; id: number }
   | { kind: "move"; id: number; parentId: number }
   | { kind: "reorder"; id: number; direction: "up" | "down" }
-  | { kind: "delete"; id: number; descendants: number[] };
+  | { kind: "delete"; id: number; descendants: number[] }
+  | { kind: "setEnvironment"; id: number; environmentId: number | null };
 
 interface MutationResult {
   affectedId: number | null;
@@ -91,4 +94,19 @@ export function useWorkspace() {
 export function storageLabel(item: WorkspaceItem, items: WorkspaceItem[]) {
   const collection = items.find(({ id }) => id === item.parentId);
   return collection ? collection.name + " / " + item.name : item.name;
+}
+
+/** 컬렉션 바로 아래 폴더(최상위 폴더)인지 확인합니다. */
+export function isTopLevelFolder(item: WorkspaceItem, items: WorkspaceItem[]) {
+  return item.kind === "folder" && items.find(({ id }) => id === item.parentId)?.kind === "collection";
+}
+
+/** 항목이 속한 최상위 폴더를 찾습니다. 최상위 폴더 자신이면 그대로 돌려줍니다. */
+export function topLevelFolder(id: number, items: WorkspaceItem[]) {
+  let item = items.find((candidate) => candidate.id === id);
+  while (item && !isTopLevelFolder(item, items)) {
+    const parentId = item.parentId;
+    item = parentId === null ? undefined : items.find((candidate) => candidate.id === parentId);
+  }
+  return item;
 }

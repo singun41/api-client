@@ -257,6 +257,27 @@ button { cursor: pointer; }
 
 .pane-heading h2 { font-size: 15px; }
 
+.preset-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.preset-label { flex: none; color: var(--muted); font-size: 12px; font-weight: 600; }
+.preset-select { flex: 1 1 180px; min-width: 0; max-width: 320px; }
+.preset-error { flex-basis: 100%; margin: 0; font-size: 12px; }
+.preset-summary {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--status-surface);
+  font: 12px/1.5 var(--code);
+  overflow-wrap: anywhere;
+}
+
 .pane-tabs, .view-options { display: flex; gap: 4px; }
 .pane-tabs { flex-wrap: wrap; min-height: 43px; padding: 0 12px; border-bottom: 1px solid var(--border); }
 
@@ -507,6 +528,22 @@ button.tree-toggle:hover { background: var(--hover); color: var(--text); }
   font-size: 11px;
   font-weight: 600;
 }
+.tree-environment {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  margin-left: auto;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-environment + .tree-count { margin-left: 0; }
 @media (prefers-reduced-motion: reduce) { .tree-toggle svg { transition: none; } }
 .sidebar-actions {
   display: flex;
