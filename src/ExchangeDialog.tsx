@@ -9,16 +9,15 @@ import type { RequestDraft } from "./http";
 interface Props {
   request: RequestDraft;
   environments: Environment[];
-  activeId: number | null;
   onImport: (request: RequestDraft) => void;
   onReload: () => Promise<void>;
   onDismiss: () => void;
 }
 
-export function ExchangeDialog({request, environments, activeId, onImport, onReload, onDismiss}: Props) {
+export function ExchangeDialog({request, environments, onImport, onReload, onDismiss}: Props) {
   const [tab, setTab] = useState<"curl" | "json">("curl");
   const [command, setCommand] = useState("");
-  const [envId, setEnvId] = useState<number | "" | "all">(activeId ?? "");
+  const [envId, setEnvId] = useState<number | "" | "all">("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");

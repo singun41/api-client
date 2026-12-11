@@ -793,7 +793,7 @@ function App() {
         requestAnimationFrame(() => curlButtonRef.current?.focus({ preventScroll: true }));
       }} />}
       {utility === "exchange" && <ExchangeDialog request={requestForUse} environments={preferences.settings.environments}
-        activeId={preferences.settings.activeEnvironmentId} onDismiss={() => setUtility(null)}
+        onDismiss={() => setUtility(null)}
         onReload={async () => { await Promise.all([workspace.reload(), preferences.sync()]); }}
         onImport={request => {
           setUtility(null);
