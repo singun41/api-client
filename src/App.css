@@ -529,19 +529,12 @@ button.tree-toggle:hover { background: var(--hover); color: var(--text); }
   font-weight: 600;
 }
 .tree-environment {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 45%;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  align-self: center;
   margin-left: auto;
-  padding: 0 6px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--accent);
 }
 .tree-environment + .tree-count { margin-left: 0; }
 @media (prefers-reduced-motion: reduce) { .tree-toggle svg { transition: none; } }
@@ -556,6 +549,7 @@ button.tree-toggle:hover { background: var(--hover); color: var(--text); }
 .sidebar-actions button { padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-size: 12px; white-space: nowrap; }
 .sidebar-actions button:hover:not(:disabled) { background: var(--hover); }
 .sidebar-actions button:focus-visible { outline-offset: -2px; }
+.sidebar-actions .icon-action { display: inline-grid; place-items: center; padding: 4px 6px; }
 button:disabled { opacity: .55; cursor: default; }
 .sidebar-error { margin-top: 10px; color: var(--danger-text); overflow-wrap: anywhere; }
 .sidebar-error button { margin-top: 5px; }

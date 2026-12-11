@@ -6,6 +6,28 @@ import { WorkspaceDialog } from "./WorkspaceDialog";
 
 type DraftItem = { id: string; name: string; method: HttpMethod };
 
+const actionIcons = {
+  addFolder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6" />,
+  up: <path d="M12 19V5M6 11l6-6 6 6" />,
+  down: <path d="M12 5v14M6 13l6 6 6-6" />,
+  delete: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />,
+};
+
+/** 문구 대신 아이콘만 보이는 관리 버튼입니다. 이름은 스크린 리더와 툴팁으로 전달합니다. */
+function IconAction({ icon, label, danger, disabled, onClick }: {
+  icon: keyof typeof actionIcons; label: string; danger?: boolean; disabled: boolean; onClick: () => void;
+}) {
+  return (
+    <button type="button" className={"icon-action" + (danger ? " danger-text" : "")} aria-label={label} title={label}
+      disabled={disabled} onClick={onClick}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {actionIcons[icon]}
+      </svg>
+    </button>
+  );
+}
+
 // 저장소 ID는 AUTOINCREMENT라 재사용되지 않으므로, 삭제된 항목의 ID가 남아도 다른 항목에 영향을 주지 않습니다.
 const collapsedStorageKey = "api-client.collapsed-tree-items";
 
@@ -150,8 +172,12 @@ export function WorkspaceSidebar({
                   {item.definition && <span className="tree-method" data-http-method={item.definition.request.method}>{item.definition.request.method}</span>}
                   <span>{item.name}</span>
                   {environment && (
-                    <span className="tree-environment" title={"선택하면 ‘" + environment.name + "’ 환경으로 전환합니다."}>
-                      {environment.name}
+                    <span className="tree-environment" role="img" aria-label={"환경 " + environment.name}
+                      title={"‘" + environment.name + "’ 환경 지정됨. 선택하면 이 환경으로 전환합니다."}>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6"
+                        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M5 12.5l4.5 4.5L19 7.5" />
+                      </svg>
                     </span>
                   )}
                   {container && !expanded && <span className="tree-count" aria-label={"요청 " + requests + "개"} title={"요청 " + requests + "개"}>{requests}</span>}
@@ -257,13 +283,13 @@ export function WorkspaceSidebar({
 
       {selectedDraft && (
         <div className="sidebar-actions" data-kind="draft" role="group" aria-label={selectedDraft.name + " 관리"}>
-          <button type="button" className="danger-text" disabled={busy} onClick={() => open({ kind: "deleteDraft", draft: selectedDraft })}>삭제</button>
+          <IconAction icon="delete" label="삭제" danger disabled={busy} onClick={() => open({ kind: "deleteDraft", draft: selectedDraft })} />
         </div>
       )}
       {selected && (
         <div className="sidebar-actions" data-kind={selected.kind} role="group" aria-label={selected.name + " 관리"}>
           {selected.kind === "collection" && (
-            <button type="button" disabled={busy} onClick={() => open({ kind: "folder", item: selected })}>폴더 추가</button>
+            <IconAction icon="addFolder" label="폴더 추가" disabled={busy} onClick={() => open({ kind: "folder", item: selected })} />
           )}
           {selected.kind === "request" ? (
             <>
@@ -276,9 +302,11 @@ export function WorkspaceSidebar({
           {selected.kind === "collection" && (
             <button type="button" disabled={busy} onClick={() => open({ kind: "environment", item: selected })}>환경 지정</button>
           )}
-          <button type="button" disabled={busy || position < 1} onClick={() => { void change({ kind: "reorder", id: selected.id, direction: "up" }); }}>위로</button>
-          <button type="button" disabled={busy || position >= siblings.length - 1} onClick={() => { void change({ kind: "reorder", id: selected.id, direction: "down" }); }}>아래로</button>
-          <button type="button" className="danger-text" disabled={busy} onClick={() => open({ kind: "delete", item: selected })}>삭제</button>
+          <IconAction icon="up" label="위로" disabled={busy || position < 1}
+            onClick={() => { void change({ kind: "reorder", id: selected.id, direction: "up" }); }} />
+          <IconAction icon="down" label="아래로" disabled={busy || position >= siblings.length - 1}
+            onClick={() => { void change({ kind: "reorder", id: selected.id, direction: "down" }); }} />
+          <IconAction icon="delete" label="삭제" danger disabled={busy} onClick={() => open({ kind: "delete", item: selected })} />
         </div>
       )}
       {error && !dialog && (
