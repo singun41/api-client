@@ -16,7 +16,7 @@ export interface WorkspaceItem {
   name: string;
   revision: number;
   definition: Definition | null;
-  /** 컬렉션 바로 아래 폴더에 지정한 환경입니다. */
+  /** 컬렉션에 지정한 환경입니다. 폴더와 요청은 항상 null입니다. */
   environmentId: number | null;
 }
 
@@ -96,15 +96,10 @@ export function storageLabel(item: WorkspaceItem, items: WorkspaceItem[]) {
   return collection ? collection.name + " / " + item.name : item.name;
 }
 
-/** 컬렉션 바로 아래 폴더(최상위 폴더)인지 확인합니다. */
-export function isTopLevelFolder(item: WorkspaceItem, items: WorkspaceItem[]) {
-  return item.kind === "folder" && items.find(({ id }) => id === item.parentId)?.kind === "collection";
-}
-
-/** 항목이 속한 최상위 폴더를 찾습니다. 최상위 폴더 자신이면 그대로 돌려줍니다. */
-export function topLevelFolder(id: number, items: WorkspaceItem[]) {
+/** 항목이 속한 컬렉션을 찾습니다. 컬렉션 자신이면 그대로 돌려줍니다. */
+export function collectionOf(id: number, items: WorkspaceItem[]) {
   let item = items.find((candidate) => candidate.id === id);
-  while (item && !isTopLevelFolder(item, items)) {
+  while (item && item.kind !== "collection") {
     const parentId = item.parentId;
     item = parentId === null ? undefined : items.find((candidate) => candidate.id === parentId);
   }

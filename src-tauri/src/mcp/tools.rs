@@ -162,13 +162,13 @@ fn tree(items: &[Item], parent: Option<i64>) -> Vec<Value> {
                 "id": item.id,
                 "kind": "collection",
                 "name": item.name,
+                "environmentId": item.environment_id,
                 "children": tree(items, Some(item.id)),
             }),
             ItemKind::Folder => json!({
                 "id": item.id,
                 "kind": "folder",
                 "name": item.name,
-                "environmentId": item.environment_id,
                 "children": tree(items, Some(item.id)),
             }),
         })

@@ -47,7 +47,7 @@ pub(crate) struct Item {
     pub(crate) name: String,
     pub(crate) revision: i64,
     pub(crate) definition: Option<Definition>,
-    /// 컬렉션 바로 아래 폴더에 지정한 환경입니다. 이 폴더나 하위 항목을 선택하면 활성 환경이 됩니다.
+    /// 컬렉션에 지정한 환경입니다. 이 컬렉션이나 그 안의 항목을 선택하면 활성 환경이 됩니다.
     pub(crate) environment_id: Option<i64>,
 }
 
@@ -125,7 +125,7 @@ pub(crate) fn connect(path: &Path) -> StoreResult<Connection> {
         .map_err(storage_error)?;
     db.pragma_update(None, "foreign_keys", true)
         .map_err(storage_error)?;
-    if schema_version(&db)? < 6 {
+    if schema_version(&db)? < 7 {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
@@ -153,6 +153,10 @@ pub(crate) fn connect(path: &Path) -> StoreResult<Connection> {
             tx.execute_batch(include_str!("migrations/006-request-presets.sql"))
                 .map_err(storage_error)?;
         }
+        if schema_version(&tx)? == 6 {
+            tx.execute_batch(include_str!("migrations/007-collection-environment.sql"))
+                .map_err(storage_error)?;
+        }
         tx.commit().map_err(storage_error)?;
     }
     Ok(db)
@@ -162,7 +166,7 @@ fn schema_version(db: &Connection) -> StoreResult<i64> {
     let version = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(storage_error)?;
-    if !(0..=6).contains(&version) {
+    if !(0..=7).contains(&version) {
         return Err("이 저장소는 현재 앱보다 새로운 버전에서 생성되었습니다.".into());
     }
     Ok(version)
@@ -432,13 +436,8 @@ pub(crate) fn mutate(db: &mut Connection, change: Mutation) -> StoreResult<Mutat
             None
         }
         Mutation::SetEnvironment { id, environment_id } => {
-            let (parent, kind, _) = item_location(db, id)?;
-            let top_level = match parent {
-                Some(parent) if kind == "folder" => item_location(db, parent)?.1 == "collection",
-                _ => false,
-            };
-            if !top_level {
-                return Err("환경은 컬렉션 바로 아래 폴더에만 지정할 수 있습니다.".into());
+            if item_location(db, id)?.1 != "collection" {
+                return Err("환경은 컬렉션에만 지정할 수 있습니다.".into());
             }
             if let Some(environment) = environment_id
                 && !crate::settings::environment_exists(db, environment)?
@@ -502,7 +501,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("workspace.sqlite3");
         let mut db = connect(&path).unwrap();
-        assert_eq!(schema_version(&db).unwrap(), 6);
+        assert_eq!(schema_version(&db).unwrap(), 7);
         let collection = apply(
             &mut db,
             Mutation::CreateCollection {
@@ -621,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn assigns_environments_only_to_top_level_folders() {
+    fn assigns_environments_only_to_collections() {
         let mut db = connect(Path::new(":memory:")).unwrap();
         db.execute("INSERT INTO environments (id, name) VALUES (7, 'Dev')", [])
             .unwrap();
@@ -654,20 +653,20 @@ mod tests {
                 .unwrap()
                 .environment_id
         };
-        for (id, environment_id) in [(collection, Some(7)), (request, Some(7)), (folder, Some(8))] {
+        for (id, environment_id) in [(folder, Some(7)), (request, Some(7)), (collection, Some(8))] {
             assert!(mutate(&mut db, Mutation::SetEnvironment { id, environment_id }).is_err());
         }
         apply(
             &mut db,
             Mutation::SetEnvironment {
-                id: folder,
+                id: collection,
                 environment_id: Some(7),
             },
         );
-        assert_eq!(environment(&db, folder), Some(7));
+        assert_eq!(environment(&db, collection), Some(7));
         db.execute("DELETE FROM environments WHERE id = 7", [])
             .unwrap();
-        assert_eq!(environment(&db, folder), None);
+        assert_eq!(environment(&db, collection), None);
     }
 
     #[test]
@@ -724,7 +723,7 @@ mod tests {
         drop(old);
 
         let db = connect(&path).unwrap();
-        assert_eq!(schema_version(&db).unwrap(), 6);
+        assert_eq!(schema_version(&db).unwrap(), 7);
         let reopened = items(&db).unwrap();
         let reopened = reopened[1].definition.as_ref().unwrap();
         assert!(matches!(

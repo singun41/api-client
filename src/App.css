@@ -551,7 +551,7 @@ button.tree-toggle:hover { background: var(--hover); color: var(--text); }
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
-  overflow-x: auto;
+  flex-wrap: wrap;
 }
 .sidebar-actions button { padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-size: 12px; white-space: nowrap; }
 .sidebar-actions button:hover:not(:disabled) { background: var(--hover); }

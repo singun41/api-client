@@ -18,7 +18,7 @@ import { splitUrlQuery } from "./urlQuery";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { ZoomControls } from "./ZoomControls";
-import { storageLabel, topLevelFolder, useWorkspace, type Definition, type WorkspaceItem } from "./workspace";
+import { collectionOf, storageLabel, useWorkspace, type Definition, type WorkspaceItem } from "./workspace";
 import {
   cancelRequest,
   createExecution,
@@ -351,16 +351,22 @@ function App() {
     });
   }
 
-  // 항목이 속한 최상위 폴더에 지정된 환경입니다. 지정이 없거나 이미 활성 환경이면 undefined입니다.
-  function folderEnvironment(id: number) {
-    const environmentId = topLevelFolder(id, workspace.items)?.environmentId;
+  // 컬렉션에 맞춰 전환할 환경입니다. 지정이 없거나 지정한 환경이 없어졌으면 null(활성 환경 없음)이고,
+  // 이미 그 환경이 활성이면 바꿀 필요가 없으므로 undefined입니다.
+  function environmentFor(collection: WorkspaceItem | undefined) {
+    if (!collection) return undefined;
     const { activeEnvironmentId, environments } = preferences.settings;
-    if (environmentId == null || environmentId === activeEnvironmentId) return undefined;
-    return environments.some((environment) => environment.id === environmentId) ? environmentId : undefined;
+    const assigned = collection.environmentId;
+    const environmentId = assigned !== null && environments.some(({ id }) => id === assigned) ? assigned : null;
+    return environmentId === activeEnvironmentId ? undefined : environmentId;
   }
 
-  function applyFolderEnvironment(id: number) {
-    const environmentId = folderEnvironment(id);
+  function collectionEnvironment(id: number) {
+    return environmentFor(collectionOf(id, workspace.items));
+  }
+
+  function applyCollectionEnvironment(id: number) {
+    const environmentId = collectionEnvironment(id);
     if (environmentId !== undefined) activateEnvironment(environmentId);
   }
 
@@ -368,7 +374,7 @@ function App() {
     const stored = item.definition;
     if (!stored) return;
     // 미저장 변경 확인에서 편집을 계속하면 환경도 그대로 둡니다.
-    const environmentId = folderEnvironment(item.id);
+    const environmentId = collectionEnvironment(item.id);
     goTo(() => {
       const next = loadEditor(stored, item.name, item.parentId);
       openEditor(next, { id: item.id, revision: item.revision, snapshot: signature(item.name, editorDefinition(next)) });
@@ -575,18 +581,17 @@ function App() {
           onSelect={(item) => {
             if (item.kind !== "request" || (item.id === opened?.id && item.revision === opened.revision)) {
               setSelectedId(item.id);
-              applyFolderEnvironment(item.id);
+              applyCollectionEnvironment(item.id);
               return;
             }
             openSavedRequest(item);
           }}
-          onEnvironmentAssigned={(folder) => {
-            // 지정한 폴더 안에서 작업 중이면 바로 그 환경으로 전환합니다.
+          onEnvironmentAssigned={(collection) => {
+            // 지정을 바꾼 컬렉션 안에서 작업 중이면 바로 그 환경으로 전환합니다. 지정을 없앴으면 활성 환경 없음이 됩니다.
             const current = selectedId ?? opened?.id;
-            if (current !== undefined && topLevelFolder(current, workspace.items)?.id === folder.id
-              && folder.environmentId !== null && folder.environmentId !== preferences.settings.activeEnvironmentId) {
-              activateEnvironment(folder.environmentId);
-            }
+            if (current === undefined || collectionOf(current, workspace.items)?.id !== collection.id) return;
+            const environmentId = environmentFor(collection);
+            if (environmentId !== undefined) activateEnvironment(environmentId);
           }}
           onRemoved={(ids) => {
             clearResponses(ids);

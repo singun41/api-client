@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Dropdown } from "./Dropdown";
 import type { HttpMethod } from "./http";
-import { isTopLevelFolder, storageLabel, type useWorkspace, type WorkspaceItem } from "./workspace";
+import { storageLabel, type useWorkspace, type WorkspaceItem } from "./workspace";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 
 type DraftItem = { id: string; name: string; method: HttpMethod };
@@ -45,7 +45,7 @@ interface Props {
   onOpenDraft: (id: string) => void;
   onRemoveDraft: (id: string) => void;
   onRemoved: (ids: number[]) => void;
-  onEnvironmentAssigned: (folder: WorkspaceItem) => void;
+  onEnvironmentAssigned: (collection: WorkspaceItem) => void;
 }
 
 export function WorkspaceSidebar({
@@ -120,7 +120,7 @@ export function WorkspaceSidebar({
           const count = children.get(item.id)?.length ?? 0;
           const expanded = !collapsed.has(item.id);
           const requests = container && !expanded ? descendants(item.id).filter(({ kind }) => kind === "request").length : 0;
-          const environment = item.kind === "folder" ? environmentOf(item) : undefined;
+          const environment = item.kind === "collection" ? environmentOf(item) : undefined;
           return (
             <li key={item.id}>
               <div className="tree-row">
@@ -205,9 +205,9 @@ export function WorkspaceSidebar({
       const result = await change({
         kind: "setEnvironment", id: dialog.item.id, environmentId: environmentChoice === "" ? null : environmentChoice,
       });
-      const folder = result?.items.find(({ id }) => id === dialog.item.id);
-      if (!folder) return;
-      onEnvironmentAssigned(folder);
+      const collection = result?.items.find(({ id }) => id === dialog.item.id);
+      if (!collection) return;
+      onEnvironmentAssigned(collection);
     } else {
       if (!name.trim()) return;
       const result = await change(dialog.kind === "collection"
@@ -222,7 +222,7 @@ export function WorkspaceSidebar({
   }
 
   const titles = {
-    collection: "컬렉션 추가", folder: "폴더 추가", rename: "이름 변경", move: "요청 이동", delete: "항목 삭제", environment: "폴더 환경 지정",
+    collection: "컬렉션 추가", folder: "폴더 추가", rename: "이름 변경", move: "요청 이동", delete: "항목 삭제", environment: "컬렉션 환경 지정",
     deleteDraft: "임시 요청 삭제",
   };
 
@@ -273,7 +273,7 @@ export function WorkspaceSidebar({
           ) : (
             <button type="button" disabled={busy} onClick={() => open({ kind: "rename", item: selected })}>이름 변경</button>
           )}
-          {isTopLevelFolder(selected, items) && (
+          {selected.kind === "collection" && (
             <button type="button" disabled={busy} onClick={() => open({ kind: "environment", item: selected })}>환경 지정</button>
           )}
           <button type="button" disabled={busy || position < 1} onClick={() => { void change({ kind: "reorder", id: selected.id, direction: "up" }); }}>위로</button>
@@ -318,12 +318,12 @@ export function WorkspaceSidebar({
               </div>
             ) : dialog.kind === "environment" ? (
               <>
-                <p>‘{dialog.item.name}’ 폴더나 그 안의 항목을 선택하면 지정한 환경이 활성 환경으로 선택됩니다.</p>
+                <p>‘{dialog.item.name}’ 컬렉션이나 그 안의 폴더·요청을 선택하면 지정한 환경이 활성 환경으로 선택됩니다.</p>
                 <div className="dropdown-field">
                   <span>환경</span>
                   <Dropdown
                     autoFocus
-                    label="폴더 환경"
+                    label="컬렉션 환경"
                     value={environmentChoice}
                     options={[
                       { value: "", label: "지정 안 함" },
