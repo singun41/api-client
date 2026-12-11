@@ -15,6 +15,9 @@ struct Archive {
 #[serde(deny_unknown_fields)]
 struct Collection {
     name: String,
+    /// 컬렉션에 지정한 환경의 이름입니다. 가져올 때 파일의 환경, 없으면 같은 이름의 기존 환경에 연결합니다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    environment: Option<String>,
     entries: Vec<Entry>,
 }
 
@@ -93,27 +96,34 @@ fn environment(db: &Connection, id: i64, name: String) -> StoreResult<Environmen
     Ok(Environment { name, variables })
 }
 
+fn environment_names(db: &Connection) -> StoreResult<Vec<(i64, String)>> {
+    db.prepare("SELECT id,name FROM environments ORDER BY id")
+        .map_err(storage_error)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(storage_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(storage_error)
+}
+
 fn archive(db: &Connection, selection: &EnvironmentSelection) -> StoreResult<Archive> {
     let mut index = HashMap::<_, Vec<_>>::new();
     for item in items(db)? {
         index.entry(item.parent_id).or_default().push(item);
     }
+    let names_by_id: HashMap<i64, String> = environment_names(db)?.into_iter().collect();
     let mut collections = Vec::new();
     for item in index.remove(&None).unwrap_or_default() {
         collections.push(Collection {
             name: item.name,
+            environment: item
+                .environment_id
+                .and_then(|id| names_by_id.get(&id).cloned()),
             entries: children(&mut index, item.id)?,
         });
     }
     let selected: Vec<(i64, String)> = match selection {
         EnvironmentSelection::None => Vec::new(),
-        EnvironmentSelection::All => db
-            .prepare("SELECT id,name FROM environments ORDER BY id")
-            .map_err(storage_error)?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(storage_error)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(storage_error)?,
+        EnvironmentSelection::All => environment_names(db)?,
         &EnvironmentSelection::One { id } => vec![(
             id,
             db.query_row("SELECT name FROM environments WHERE id=?1", [id], |row| {
@@ -219,12 +229,19 @@ fn restore(db: &mut Connection, text: &str) -> StoreResult<()> {
             .collect::<rusqlite::Result<_>>()
             .map_err(storage_error)
     };
+    // 컬렉션의 환경 이름은 파일에 담긴 환경을 먼저, 없으면 같은 이름의 기존 환경을 가리킵니다.
+    let mut existing_environments = HashMap::new();
+    for (id, name) in environment_names(&tx)? {
+        existing_environments.entry(name).or_insert(id);
+    }
+    let mut imported_environments = HashMap::new();
     let mut env_names = names("SELECT name FROM environments")?;
     for env in data.environments {
         let name = unique_name(&mut env_names, &env.name)?;
         tx.execute("INSERT INTO environments(name) VALUES (?1)", [&name])
             .map_err(storage_error)?;
         let id = tx.last_insert_rowid();
+        imported_environments.entry(env.name).or_insert(id);
         let mut seen = HashSet::new();
         for variable in env.variables {
             let (name, value) = match variable {
@@ -242,6 +259,19 @@ fn restore(db: &mut Connection, text: &str) -> StoreResult<()> {
     for collection in data.collections {
         let name = unique_name(&mut collections, &collection.name)?;
         let id = insert(&tx, None, ItemKind::Collection, &name, None)?;
+        let environment = collection.environment.and_then(|name| {
+            imported_environments
+                .get(&name)
+                .or_else(|| existing_environments.get(&name))
+                .copied()
+        });
+        if environment.is_some() {
+            tx.execute(
+                "UPDATE workspace_items SET environment_id=?1 WHERE id=?2",
+                params![environment, id],
+            )
+            .map_err(storage_error)?;
+        }
         insert_entries(&tx, id, collection.entries)?;
     }
     tx.commit().map_err(storage_error)
@@ -316,7 +346,7 @@ mod tests {
             "query":[{"name":"tag","value":"/","enabled":true,"encoded":"tag=%2f"}],
             "headers":[],"body":{"kind":"json","text":"{}"}},
             "tests":[{"kind":"json","target":"items[0].id","expected":"1"}]});
-        json!({"version":1,"collections":[{"name":"Demo","entries":[
+        json!({"version":1,"collections":[{"name":"Demo","environment":"Local","entries":[
             {"kind":"folder","name":"Folder","entries":[request.clone()]},request]}],
             "environments":[{"name":"Local","variables":[{"kind":"plain","name":"base","value":"https://example.test"},
             {"kind":"secret","name":"token"}]}]})
@@ -350,6 +380,11 @@ mod tests {
         let copied = archive(&fresh, &one(2)).unwrap();
         assert_eq!(copied.collections[1].name, "Demo (2)");
         assert_eq!(copied.environments[0].name, "Local (2)");
+        assert_eq!(
+            copied.collections[1].environment.as_deref(),
+            Some("Local (2)"),
+            "가져온 컬렉션은 기존 환경이 아니라 함께 가져온 환경에 연결됩니다"
+        );
         assert!(
             archive(&fresh, &EnvironmentSelection::None)
                 .unwrap()
@@ -365,6 +400,32 @@ mod tests {
             json!([sample["environments"][0], renamed])
         );
         assert!(archive(&fresh, &one(99)).is_err());
+    }
+
+    #[test]
+    fn collection_environment_falls_back_to_existing_environment_by_name() {
+        let mut db = connect(Path::new(":memory:")).unwrap();
+        restore(&mut db, &sample().to_string()).unwrap();
+        let file = json!({"version":1,"environments":[],"collections":[
+            {"name":"Existing","environment":"Local","entries":[]},
+            {"name":"Missing","environment":"Nowhere","entries":[]},
+            {"name":"Plain","entries":[]}]});
+        restore(&mut db, &file.to_string()).unwrap();
+        let environments: HashMap<_, _> = items(&db)
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.parent_id.is_none())
+            .map(|item| (item.name, item.environment_id))
+            .collect();
+        assert_eq!(environments["Existing"], Some(1));
+        assert_eq!(environments["Missing"], None);
+        assert_eq!(environments["Plain"], None);
+        let exported =
+            serde_json::to_value(archive(&db, &EnvironmentSelection::None).unwrap()).unwrap();
+        assert_eq!(
+            exported["collections"][3],
+            json!({"name":"Plain","entries":[]})
+        );
     }
 
     #[test]
