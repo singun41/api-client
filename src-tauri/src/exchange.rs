@@ -254,6 +254,28 @@ pub(crate) async fn import_exchange(app: AppHandle, text: String) -> StoreResult
         .map_err(storage_error)?
 }
 
+/// Saves without overwriting; repeated exports within the same second get `-2`, `-3`, ...
+fn persist_unique(
+    mut file: tempfile::NamedTempFile,
+    dir: &Path,
+    base: &str,
+) -> StoreResult<String> {
+    for suffix in 1.. {
+        let filename = match suffix {
+            1 => format!("{base}.json"),
+            n => format!("{base}-{n}.json"),
+        };
+        match file.persist_noclobber(dir.join(&filename)) {
+            Ok(_) => return Ok(filename),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                file = error.file
+            }
+            Err(error) => return Err(storage_error(error)),
+        }
+    }
+    unreachable!()
+}
+
 #[tauri::command]
 pub(crate) async fn export_exchange(
     app: AppHandle,
@@ -263,15 +285,19 @@ pub(crate) async fn export_exchange(
         let mut db = connect(&db_path(&app)?)?;
         let tx = db.transaction().map_err(storage_error)?;
         let data = archive(&tx, &environments)?;
+        let stamp: String = tx
+            .query_row(
+                "SELECT strftime('%Y%m%d%H%M%S','now','localtime')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
         tx.commit().map_err(storage_error)?;
         let dir = app.path().download_dir().map_err(storage_error)?;
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(storage_error)?;
         serde_json::to_writer_pretty(&mut file, &data).map_err(storage_error)?;
         file.flush().map_err(storage_error)?;
-        let filename = format!("api-client-{}.json", uuid::Uuid::new_v4());
-        file.persist_noclobber(dir.join(&filename))
-            .map_err(storage_error)?;
-        Ok(filename)
+        persist_unique(file, &dir, &format!("api-client-{stamp}"))
     })
     .await
     .map_err(storage_error)?
@@ -339,6 +365,25 @@ mod tests {
             json!([sample["environments"][0], renamed])
         );
         assert!(archive(&fresh, &one(99)).is_err());
+    }
+
+    #[test]
+    fn exports_with_the_same_timestamp_do_not_overwrite_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<_> = (0..3)
+            .map(|_| {
+                let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+                persist_unique(file, dir.path(), "api-client-20261211093000").unwrap()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "api-client-20261211093000.json",
+                "api-client-20261211093000-2.json",
+                "api-client-20261211093000-3.json"
+            ]
+        );
     }
 
     #[test]
