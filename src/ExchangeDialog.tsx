@@ -18,7 +18,7 @@ interface Props {
 export function ExchangeDialog({request, environments, activeId, onImport, onReload, onDismiss}: Props) {
   const [tab, setTab] = useState<"curl" | "json">("curl");
   const [command, setCommand] = useState("");
-  const [envId, setEnvId] = useState<number | "">(activeId ?? "");
+  const [envId, setEnvId] = useState<number | "" | "all">(activeId ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -71,11 +71,13 @@ export function ExchangeDialog({request, environments, activeId, onImport, onRel
             }} /></label>
           <div className="dropdown-field"><span>내보낼 환경</span>
             <Dropdown label="내보낼 환경" value={envId} onChange={setEnvId} disabled={busy}
-              options={[{value:"", label:"환경 제외"}, ...environments.map(env => ({value:env.id, label:env.name}))]} />
+              options={[{value:"", label:"환경 제외"}, {value:"all", label:"모든 환경"}, ...environments.map(env => ({value:env.id, label:env.name}))]} />
           </div>
           <p className="muted">저장된 모든 컬렉션과 선택한 환경을 다운로드 폴더에 저장합니다. 비밀 변수는 이름만 포함합니다.</p>
           <button className="button secondary-button" disabled={busy} onClick={() => void run(async () => {
-            const name = await invoke<string>("export_exchange", {environmentId: envId === "" ? null : envId});
+            const name = await invoke<string>("export_exchange", {
+              environments: envId === "" ? {kind: "none"} : envId === "all" ? {kind: "all"} : {kind: "one", id: envId},
+            });
             setMessage("다운로드 폴더에 저장했습니다. " + name);
           })}>JSON 파일 내보내기</button>
         </>}

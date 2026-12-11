@@ -69,7 +69,31 @@ fn children(index: &mut HashMap<Option<i64>, Vec<Item>>, parent: i64) -> StoreRe
         .collect()
 }
 
-fn archive(db: &Connection, environment_id: Option<i64>) -> StoreResult<Archive> {
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum EnvironmentSelection {
+    None,
+    All,
+    One { id: i64 },
+}
+
+fn environment(db: &Connection, id: i64, name: String) -> StoreResult<Environment> {
+    let mut stmt = db.prepare("SELECT name,plain_value FROM environment_variables WHERE environment_id=?1 ORDER BY name").map_err(storage_error)?;
+    let variables = stmt
+        .query_map([id], |row| {
+            let name = row.get(0)?;
+            Ok(match row.get(1)? {
+                Some(value) => Variable::Plain { name, value },
+                None => Variable::Secret { name },
+            })
+        })
+        .map_err(storage_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage_error)?;
+    Ok(Environment { name, variables })
+}
+
+fn archive(db: &Connection, selection: &EnvironmentSelection) -> StoreResult<Archive> {
     let mut index = HashMap::<_, Vec<_>>::new();
     for item in items(db)? {
         index.entry(item.parent_id).or_default().push(item);
@@ -81,29 +105,29 @@ fn archive(db: &Connection, environment_id: Option<i64>) -> StoreResult<Archive>
             entries: children(&mut index, item.id)?,
         });
     }
-    let mut environments = Vec::new();
-    if let Some(id) = environment_id {
-        let name = db
-            .query_row("SELECT name FROM environments WHERE id=?1", [id], |row| {
+    let selected: Vec<(i64, String)> = match selection {
+        EnvironmentSelection::None => Vec::new(),
+        EnvironmentSelection::All => db
+            .prepare("SELECT id,name FROM environments ORDER BY id")
+            .map_err(storage_error)?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(storage_error)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(storage_error)?,
+        &EnvironmentSelection::One { id } => vec![(
+            id,
+            db.query_row("SELECT name FROM environments WHERE id=?1", [id], |row| {
                 row.get(0)
             })
             .optional()
             .map_err(storage_error)?
-            .ok_or("선택한 환경을 찾을 수 없습니다.")?;
-        let mut stmt = db.prepare("SELECT name,plain_value FROM environment_variables WHERE environment_id=?1 ORDER BY name").map_err(storage_error)?;
-        let variables = stmt
-            .query_map([id], |row| {
-                let name = row.get(0)?;
-                Ok(match row.get(1)? {
-                    Some(value) => Variable::Plain { name, value },
-                    None => Variable::Secret { name },
-                })
-            })
-            .map_err(storage_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage_error)?;
-        environments.push(Environment { name, variables });
-    }
+            .ok_or("선택한 환경을 찾을 수 없습니다.")?,
+        )],
+    };
+    let environments = selected
+        .into_iter()
+        .map(|(id, name)| environment(db, id, name))
+        .collect::<StoreResult<_>>()?;
     Ok(Archive {
         version: 1,
         collections,
@@ -233,12 +257,12 @@ pub(crate) async fn import_exchange(app: AppHandle, text: String) -> StoreResult
 #[tauri::command]
 pub(crate) async fn export_exchange(
     app: AppHandle,
-    environment_id: Option<i64>,
+    environments: EnvironmentSelection,
 ) -> StoreResult<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut db = connect(&db_path(&app)?)?;
         let tx = db.transaction().map_err(storage_error)?;
-        let data = archive(&tx, environment_id)?;
+        let data = archive(&tx, &environments)?;
         tx.commit().map_err(storage_error)?;
         let dir = app.path().download_dir().map_err(storage_error)?;
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(storage_error)?;
@@ -257,6 +281,9 @@ pub(crate) async fn export_exchange(
 mod tests {
     use super::*;
     use serde_json::json;
+    fn one(id: i64) -> EnvironmentSelection {
+        EnvironmentSelection::One { id }
+    }
     fn sample() -> serde_json::Value {
         let request = json!({"kind":"request","name":"lookup","request":{
             "method":"POST","url":"{{base}}/items","auth":{"kind":"bearer","token":"{{token}}"},
@@ -279,14 +306,14 @@ mod tests {
             [],
         )
         .unwrap();
-        let exported = serde_json::to_value(archive(&db, Some(1)).unwrap()).unwrap();
+        let exported = serde_json::to_value(archive(&db, &one(1)).unwrap()).unwrap();
         assert_eq!(exported, sample);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fresh.sqlite3");
         restore(&mut connect(&path).unwrap(), &exported.to_string()).unwrap();
         let mut fresh = connect(&path).unwrap();
         assert_eq!(
-            serde_json::to_value(archive(&fresh, Some(1)).unwrap()).unwrap(),
+            serde_json::to_value(archive(&fresh, &one(1)).unwrap()).unwrap(),
             sample
         );
         let token = crate::settings::variable(&fresh, 1, "token")
@@ -294,10 +321,24 @@ mod tests {
             .unwrap();
         assert!(token.secret_id.is_none() && token.value.is_none());
         restore(&mut fresh, &exported.to_string()).unwrap();
-        let copied = archive(&fresh, Some(2)).unwrap();
+        let copied = archive(&fresh, &one(2)).unwrap();
         assert_eq!(copied.collections[1].name, "Demo (2)");
         assert_eq!(copied.environments[0].name, "Local (2)");
-        assert!(archive(&fresh, None).unwrap().environments.is_empty());
+        assert!(
+            archive(&fresh, &EnvironmentSelection::None)
+                .unwrap()
+                .environments
+                .is_empty()
+        );
+        let all =
+            serde_json::to_value(archive(&fresh, &EnvironmentSelection::All).unwrap()).unwrap();
+        let mut renamed = sample["environments"][0].clone();
+        renamed["name"] = json!("Local (2)");
+        assert_eq!(
+            all["environments"],
+            json!([sample["environments"][0], renamed])
+        );
+        assert!(archive(&fresh, &one(99)).is_err());
     }
 
     #[test]
@@ -315,7 +356,7 @@ mod tests {
         ] {
             assert!(restore(&mut db, &invalid).is_err());
             assert_eq!(
-                serde_json::to_value(archive(&db, Some(1)).unwrap()).unwrap(),
+                serde_json::to_value(archive(&db, &one(1)).unwrap()).unwrap(),
                 original
             );
             assert!(!crate::settings::environment_exists(&db, 2).unwrap());
