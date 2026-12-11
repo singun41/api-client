@@ -284,28 +284,6 @@ pub(crate) async fn import_exchange(app: AppHandle, text: String) -> StoreResult
         .map_err(storage_error)?
 }
 
-/// Saves without overwriting; repeated exports within the same second get `-2`, `-3`, ...
-fn persist_unique(
-    mut file: tempfile::NamedTempFile,
-    dir: &Path,
-    base: &str,
-) -> StoreResult<String> {
-    for suffix in 1.. {
-        let filename = match suffix {
-            1 => format!("{base}.json"),
-            n => format!("{base}-{n}.json"),
-        };
-        match file.persist_noclobber(dir.join(&filename)) {
-            Ok(_) => return Ok(filename),
-            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                file = error.file
-            }
-            Err(error) => return Err(storage_error(error)),
-        }
-    }
-    unreachable!()
-}
-
 #[tauri::command]
 pub(crate) async fn export_exchange(
     app: AppHandle,
@@ -327,7 +305,12 @@ pub(crate) async fn export_exchange(
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(storage_error)?;
         serde_json::to_writer_pretty(&mut file, &data).map_err(storage_error)?;
         file.flush().map_err(storage_error)?;
-        persist_unique(file, &dir, &format!("api-client-{stamp}"))
+        let version = &app.package_info().version;
+        let filename = format!("api-client-{stamp}-{version}.json");
+        // 같은 이름의 파일이 이미 있으면 덮어쓰지 않고 실패합니다.
+        file.persist_noclobber(dir.join(&filename))
+            .map_err(storage_error)?;
+        Ok(filename)
     })
     .await
     .map_err(storage_error)?
@@ -425,25 +408,6 @@ mod tests {
         assert_eq!(
             exported["collections"][3],
             json!({"name":"Plain","entries":[]})
-        );
-    }
-
-    #[test]
-    fn exports_with_the_same_timestamp_do_not_overwrite_each_other() {
-        let dir = tempfile::tempdir().unwrap();
-        let names: Vec<_> = (0..3)
-            .map(|_| {
-                let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
-                persist_unique(file, dir.path(), "api-client-20261211093000").unwrap()
-            })
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "api-client-20261211093000.json",
-                "api-client-20261211093000-2.json",
-                "api-client-20261211093000-3.json"
-            ]
         );
     }
 
