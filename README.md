@@ -2,7 +2,7 @@
 
 API Client는 VS Code의 Thunder Client에서 아이디어를 얻어, HTTP API 호출과 테스트에 필요한 기능을 Tauri로 직접 구현해 보는 데스크톱 앱 프로젝트입니다. 로컬 개발 서버나 원격 API에 요청을 보내고, 응답을 확인하고, 예상 결과를 검증하는 것이 목표입니다.
 
-현재 버전은 **1.5.1**입니다(첫 릴리스 0.1.0). 패키지 검증 환경은 Apple Silicon Mac의 macOS 15.8.3입니다.
+현재 버전은 **1.5.1**입니다(첫 릴리스 0.1.0). 패키지 검증 환경은 Apple Silicon Mac의 macOS 15.8.3이며, Windows 10 Pro 22H2에서도 설치 파일 빌드를 확인했습니다.
 
 현재는 단일 HTTP 요청을 작성·전송·취소하고, 상태 코드·소요 시간·헤더·본문을 확인할 수 있습니다. 쿼리와 헤더를 편집하고 JSON, 일반 텍스트, 폼 URL 인코딩 본문을 보낼 수 있습니다.
 
@@ -102,7 +102,7 @@ M6 데이터 교환을 구현했고 M5 컬렉션 일괄 실행은 보류했습�
 
 ## 실행 방법
 
-Node.js 22.12 이상과 `pnpm`, Rust 툴체인 및 운영체제별 빌드 도구가 필요합니다. [Vite의 Node.js 요구 사항](https://vite.dev/guide/#scaffolding-your-first-vite-project) · [Tauri 개발 환경 설정](https://v2.tauri.app/start/prerequisites/)
+Node.js 22.12 이상, `pnpm`, Rust 1.90 이상과 운영체제별 C/C++ 빌드 도구가 필요합니다. macOS와 Windows의 설치 방법은 [빌드 가이드](BUILD.md#1-빌드-도구-설치)를 참고하세요.
 
 프로젝트 루트에서 의존성을 설치하고 데스크톱 앱을 실행합니다.
 
@@ -145,27 +145,12 @@ M2에서 직접 입력해 저장한 민감 헤더는 기존 요청 정의의 값
 
 - 앞자리를 올리면 뒷자리는 0으로 돌립니다.
 - 문서·테스트·리팩터링처럼 앱 동작이 바뀌지 않는 변경은 버전을 올리지 않습니다.
-- 버전은 `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` 세 곳을 같은 값으로 맞추고, `src-tauri/Cargo.lock`은 `cargo` 빌드나 테스트로 갱신합니다. 이 README 상단의 현재 버전과 아래 dmg 파일명도 함께 고칩니다.
+- 버전은 `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` 세 곳을 같은 값으로 맞추고, `src-tauri/Cargo.lock`은 `cargo` 빌드나 테스트로 갱신합니다. 이 README 상단의 현재 버전도 함께 고칩니다.
 - JSON 내보내기 파일명(`api-client-<일시>-<버전>.json`)에는 `tauri.conf.json`의 버전이 쓰입니다.
 
-## macOS 패키지 빌드
+## 설치 파일 빌드
 
-Apple Silicon Mac에서 로컬 검증용 패키지를 빌드합니다.
-
-```sh
-pnpm build
-cargo test --manifest-path src-tauri/Cargo.toml
-CI=true APPLE_SIGNING_IDENTITY=- pnpm tauri build --ci
-```
-
-`src-tauri/target/release/bundle/` 아래에 두 산출물이 생성됩니다.
-
-| 산출물 | 경로 |
-| --- | --- |
-| 실행용 앱 | `macos/api-client.app` |
-| 설치용 디스크 이미지 | `dmg/api-client_1.5.1_aarch64.dmg` |
-
-이 명령은 앱에 로컬 검증용 ad-hoc 서명을 적용합니다. 다운로드로 외부 사용자에게 배포할 패키지는 Developer ID 서명과 Apple 공증을 적용한 빌드를 사용합니다. [Tauri macOS 서명과 공증](https://v2.tauri.app/distribute/sign/macos/)
+macOS용 앱과 DMG, Windows용 설치 파일을 만드는 방법은 [빌드 가이드](BUILD.md#3-설치-파일-만들기)에 정리되어 있습니다.
 
 ## 라이선스
 
