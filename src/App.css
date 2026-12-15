@@ -117,6 +117,8 @@ button { cursor: pointer; }
 }
 
 .workspace-header h1 { font-size: 19px; letter-spacing: -0.025em; }
+.app-title { display: flex; align-items: baseline; gap: 6px; }
+.app-version { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .app-mark {
   display: grid;

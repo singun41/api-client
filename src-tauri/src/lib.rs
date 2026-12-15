@@ -136,14 +136,13 @@ pub(crate) async fn run_request(
     let preparation = tauri::async_runtime::spawn_blocking(move || {
         let mut host = None;
         let outcome = (|| {
-            if let Some(id) = environment_id {
-                let path = prepare_path.as_deref().ok_or_else(storage_unavailable)?;
-                let mut db = workspace::connect(path).map_err(|_| storage_unavailable())?;
-                let tx = db.transaction().map_err(|_| storage_unavailable())?;
-                request_setup::setup(&mut request, Some((&tx, id)), &credentials, &mut host)?;
-            } else {
-                request_setup::setup(&mut request, None, &credentials, &mut host)?;
-            }
+            prepare(
+                &mut request,
+                environment_id,
+                prepare_path.as_deref(),
+                &credentials,
+                &mut host,
+            )?;
             if let Some(allowlist) = &allowlist {
                 allowlist.check(&request, host.as_deref())?;
             }
@@ -199,6 +198,48 @@ pub(crate) async fn run_request(
             history_saved,
         },
     })
+}
+
+/// 선택한 환경으로 요청의 변수 참조를 실제 값으로 바꿉니다. 전송과 같은 규칙을 씁니다.
+fn prepare(
+    request: &mut RequestDraft,
+    environment_id: Option<i64>,
+    path: Option<&std::path::Path>,
+    credentials: &impl credentials::CredentialStore,
+    host: &mut Option<String>,
+) -> Result<(), RequestError> {
+    if let Some(id) = environment_id {
+        let path = path.ok_or_else(storage_unavailable)?;
+        let mut db = workspace::connect(path).map_err(|_| storage_unavailable())?;
+        let tx = db.transaction().map_err(|_| storage_unavailable())?;
+        request_setup::setup(request, Some((&tx, id)), credentials, host)
+    } else {
+        request_setup::setup(request, None, credentials, host)
+    }
+}
+
+/// cURL 내보내기에서 사용자가 실제 값을 고른 경우, 변수(비밀 변수 포함)를 채운 요청을 돌려줍니다.
+/// 요청을 보내지 않고 실행 이력도 남기지 않습니다.
+#[tauri::command]
+async fn resolve_request(
+    app: AppHandle,
+    mut request: RequestDraft,
+    environment_id: Option<i64>,
+) -> Result<RequestDraft, RequestError> {
+    let path = workspace::db_path(&app).ok();
+    let credentials = credentials::SystemCredentialStore::new(&app.config().identifier);
+    tauri::async_runtime::spawn_blocking(move || {
+        prepare(
+            &mut request,
+            environment_id,
+            path.as_deref(),
+            &credentials,
+            &mut None,
+        )?;
+        Ok(request)
+    })
+    .await
+    .map_err(|_| storage_unavailable())?
 }
 
 fn storage_unavailable() -> RequestError {
@@ -308,6 +349,7 @@ pub fn run() {
             create_execution,
             send_request,
             cancel_request,
+            resolve_request,
             workspace::load_workspace,
             workspace::exchange::export_exchange,
             workspace::exchange::import_exchange,

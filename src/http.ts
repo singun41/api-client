@@ -81,3 +81,14 @@ export function sendRequest(executionId: string, input: {
 export function cancelRequest(executionId: string) {
   return invoke<void>("cancel_request", { executionId });
 }
+
+/** 선택한 환경으로 변수(비밀 변수 포함)를 채운 요청을 받습니다. 요청을 보내지 않습니다. */
+export async function resolveRequest(request: RequestDraft, environmentId: number | null) {
+  try {
+    return await invoke<RequestDraft>("resolve_request", { request, environmentId });
+  } catch (cause) {
+    const message = typeof cause === "string" ? cause
+      : typeof cause === "object" && cause !== null && "message" in cause ? String(cause.message) : "";
+    throw Error(message || "변수 값을 채우지 못했습니다.");
+  }
+}

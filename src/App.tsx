@@ -530,7 +530,10 @@ function App() {
     <main className="workspace">
       <header className="workspace-header">
         <span className="app-mark" aria-hidden="true">↗</span>
-        <h1>API Client</h1>
+        <div className="app-title">
+          <h1>API Client</h1>
+          <span className="app-version" title="앱 버전">v{packageInfo.version}</span>
+        </div>
         <div className="workspace-utilities">
           <Dropdown
             label="활성 환경"
@@ -788,11 +791,14 @@ function App() {
           </section>
         </div>
       </div>
-      {utility === "curl" && <CurlPreviewDialog request={requestForUse} onDismiss={() => {
+      {utility === "curl" && <CurlPreviewDialog request={requestForUse}
+        environment={preferences.settings.environments.find(({ id }) => id === preferences.settings.activeEnvironmentId) ?? null}
+        onDismiss={() => {
         setUtility(null);
         requestAnimationFrame(() => curlButtonRef.current?.focus({ preventScroll: true }));
       }} />}
       {utility === "exchange" && <ExchangeDialog request={requestForUse} environments={preferences.settings.environments}
+        activeEnvironmentId={preferences.settings.activeEnvironmentId}
         onDismiss={() => setUtility(null)}
         onReload={async () => { await Promise.all([workspace.reload(), preferences.sync()]); }}
         onImport={request => {

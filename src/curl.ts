@@ -107,6 +107,11 @@ function encodePart(value: string) {
     reference.test(part) ? part : new URLSearchParams([["", part]]).toString().slice(1)).join("");
 }
 
+/** 요청 어딘가에 {{name}} 변수 참조가 있는지 확인합니다. */
+export function hasVariables(request: RequestDraft) {
+  return /\{\{[\w.-]+\}\}/.test(JSON.stringify(request));
+}
+
 /** 민감값이 직접 입력되어 있어 막힌 경우입니다. 사용자가 확인하면 allowSensitive로 다시 만들 수 있습니다. */
 export class SensitiveValueError extends Error {}
 

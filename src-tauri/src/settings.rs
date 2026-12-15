@@ -175,7 +175,7 @@ pub(crate) fn state(db: &Connection) -> StoreResult<Settings> {
     })
 }
 
-fn queue_cleanup(db: &Connection, id: &str) -> StoreResult<()> {
+pub(crate) fn queue_cleanup(db: &Connection, id: &str) -> StoreResult<()> {
     db.execute(
         "INSERT OR IGNORE INTO credential_cleanup (secret_id) VALUES (?1)",
         [id],
