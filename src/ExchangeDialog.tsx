@@ -2,7 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { Dropdown } from "./Dropdown";
-import { formatCurl, parseCurl } from "./curl";
+import { SensitiveValueError, formatCurl, parseCurl } from "./curl";
 import type { Environment } from "./preferences";
 import type { RequestDraft } from "./http";
 
@@ -21,14 +21,17 @@ export function ExchangeDialog({request, environments, onImport, onReload, onDis
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [sensitive, setSensitive] = useState(false);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
     setError("");
     setMessage("");
+    setSensitive(false);
     try {
       await action();
     } catch (cause) {
+      setSensitive(cause instanceof SensitiveValueError);
       setError(typeof cause === "string" ? cause : cause instanceof Error ? cause.message : "작업에 실패했습니다.");
     } finally {
       setBusy(false);
@@ -41,13 +44,17 @@ export function ExchangeDialog({request, environments, onImport, onReload, onDis
         <div className="pane-tabs">
           {(["curl", "json"] as const).map(id =>
             <button type="button" key={id} aria-pressed={tab === id} disabled={busy}
-              onClick={() => { setTab(id); setError(""); setMessage(""); }}>{id === "curl" ? "cURL 요청" : "워크스페이스 JSON"}</button>)}
+              onClick={() => { setTab(id); setError(""); setMessage(""); setSensitive(false); }}>{id === "curl" ? "cURL 요청" : "워크스페이스 JSON"}</button>)}
         </div>
         {tab === "curl" ? <>
           <label>cURL 명령<textarea rows={6} spellCheck={false} value={command}
             placeholder={"curl 'https://example.com/api'"} onChange={event => setCommand(event.target.value)} /></label>
           <p className="muted">복사한 명령의 변수 참조는 실행 전에 값을 채워 주세요.</p>
           <div className="dialog-actions">
+            {sensitive && <button className="button danger-button" disabled={busy} onClick={() => void run(async () => {
+              await navigator.clipboard.writeText(formatCurl(request, {allowSensitive: true}));
+              setMessage("민감값을 포함해 cURL로 복사했습니다. 공유하지 않도록 주의하세요.");
+            })}>민감값 포함해 복사</button>}
             <button className="button secondary-button" disabled={busy} onClick={() => void run(async () => {
               const text = formatCurl(request);
               await navigator.clipboard.writeText(text);

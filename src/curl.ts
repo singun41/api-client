@@ -107,12 +107,18 @@ function encodePart(value: string) {
     reference.test(part) ? part : new URLSearchParams([["", part]]).toString().slice(1)).join("");
 }
 
-export function formatCurl(request: RequestDraft): string {
+/** 민감값이 직접 입력되어 있어 막힌 경우입니다. 사용자가 확인하면 allowSensitive로 다시 만들 수 있습니다. */
+export class SensitiveValueError extends Error {}
+
+export function formatCurl(request: RequestDraft, {allowSensitive = false}: {allowSensitive?: boolean} = {}): string {
   const {auth, body} = request;
+  const sensitive = (message: string) => {
+    if (!allowSensitive) throw new SensitiveValueError(message);
+  };
   const parsed = checkUrl(request.url);
-  if (parsed.username || parsed.password) throw Error("URL에서 직접 입력한 인증 정보를 제거하세요.");
+  if (parsed.username || parsed.password) sensitive("URL에서 직접 입력한 인증 정보를 제거하세요.");
   const checkKey = (name: string, value: string) => {
-    if (sensitiveKey.test(name) && !reference.test(value)) throw Error("API 키 또는 토큰을 {{name}} 참조로 바꾸세요.");
+    if (sensitiveKey.test(name) && !reference.test(value)) sensitive("API 키 또는 토큰을 {{name}} 참조로 바꾸세요.");
   };
   const fragment = request.url.indexOf("#");
   let url = fragment < 0 ? request.url : request.url.slice(0, fragment);
@@ -136,7 +142,7 @@ export function formatCurl(request: RequestDraft): string {
     args.push("-H", quote("User-Agent:"));
   }
   if (auth.kind === "bearer") {
-    if (!reference.test(auth.token)) throw Error("Bearer 토큰을 {{name}} 참조로 바꾸세요.");
+    if (!reference.test(auth.token)) sensitive("Bearer 토큰을 {{name}} 참조로 바꾸세요.");
     if (headers.some(row => /^authorization$/i.test(row.name))) throw Error("중복된 Authorization 헤더를 제거하세요.");
     headers.push({name:"Authorization", value:"Bearer " + auth.token});
   } else if (auth.kind !== "none") {
@@ -151,7 +157,7 @@ export function formatCurl(request: RequestDraft): string {
     checkKey(name,value);
     const credential = /^(?:proxy-)?authorization$/i.test(name) ? value.replace(/^(Basic|Bearer) /i,"") : value;
     if (/^(authorization|proxy-authorization|cookie)$/i.test(name) && !reference.test(credential)) {
-      throw Error("민감 헤더 값을 {{name}} 비밀 변수 참조로 바꾸세요.");
+      sensitive("민감 헤더 값을 {{name}} 비밀 변수 참조로 바꾸세요.");
     }
     if (!value || value.trimStart() !== value) throw Error("빈 헤더 또는 앞 공백이 있는 헤더 값은 cURL 복사를 지원하지 않습니다.");
     args.push("-H", quote(name + ": " + value));
