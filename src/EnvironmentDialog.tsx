@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
 import { Dropdown } from "./Dropdown";
+import { AddButton } from "./IconButton";
 import { usePreferences, type Environment, type Variable } from "./preferences";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 
@@ -48,7 +49,7 @@ export function EnvironmentDialog({ preferences, onDismiss }: { preferences: Pre
           <h4>공휴일 API 서비스키 예시</h4>
           <ol>
             <li>이 화면에서 <strong>공공데이터</strong> 환경을 추가합니다.</li>
-            <li><strong>변수 추가</strong>를 눌러 이름을 <code>serviceKey</code>로 입력하고 <strong>비밀 변수</strong>를 선택합니다. 공공데이터포털의 디코딩 키를 값으로 저장합니다.</li>
+            <li><strong>환경 변수</strong> 오른쪽의 <strong>+</strong>(변수 추가) 버튼을 눌러 이름을 <code>serviceKey</code>로 입력하고 <strong>비밀 변수</strong>를 선택합니다. 공공데이터포털의 디코딩 키를 값으로 저장합니다.</li>
             <li>환경 관리를 닫고, 앱 상단의 <strong>활성 환경</strong>에서 <strong>공공데이터</strong>를 선택합니다.</li>
             <li>요청의 <strong>쿼리</strong> 탭에서 이름이 <code>serviceKey</code>인 행의 값을 <code>{"{{serviceKey}}"}</code>로 바꾼 뒤 <strong>전송</strong>을 누릅니다. 앱이 키를 URL에 맞게 인코딩합니다.</li>
           </ol>
@@ -60,7 +61,7 @@ export function EnvironmentDialog({ preferences, onDismiss }: { preferences: Pre
         </form>
         {environment && (
           <>
-            <div className="dropdown-field">
+            <div className="dropdown-field environment-group">
               <span>편집할 환경</span>
               <Dropdown
                 label="편집할 환경"
@@ -101,7 +102,7 @@ function EnvironmentEditor({ environment, preferences }: { environment: Environm
 
   return (
     <>
-      <form className="settings-row" onSubmit={async (event) => {
+      <form className="settings-row environment-group" onSubmit={async (event) => {
         event.preventDefault();
         const next = await sync({ kind: "renameEnvironment", id: environment.id, name });
         if (next) setName(next.environments.find(({ id }) => id === environment.id)?.name ?? name);
@@ -110,9 +111,9 @@ function EnvironmentEditor({ environment, preferences }: { environment: Environm
         <button className="button subtle-button" type="submit" disabled={busy || name.trim() === environment.name}>이름 저장</button>
         <button className="button subtle-button danger-text" type="button" disabled={busy} onClick={() => { setEditing(null); setDeletion("environment"); }}>환경 삭제</button>
       </form>
-      <div className="field-toolbar">
+      <div className="field-toolbar environment-variables-heading">
         <strong>환경 변수</strong>
-        <button className="button secondary-button" type="button" disabled={busy} onClick={() => { setDeletion(null); setEditing("new"); }}>변수 추가</button>
+        <AddButton label="변수 추가" disabled={busy} onClick={() => { setDeletion(null); setEditing("new"); }} />
       </div>
       {environment.variables.length === 0 && <p className="muted">등록된 변수가 없습니다.</p>}
       {environment.variables.length > 0 && (

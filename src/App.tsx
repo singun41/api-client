@@ -8,6 +8,7 @@ import { ExchangeDialog } from "./ExchangeDialog";
 import { Dropdown } from "./Dropdown";
 import { EnvironmentDialog } from "./EnvironmentDialog";
 import { HistoryDialog } from "./HistoryDialog";
+import { IconButton } from "./IconButton";
 import { McpDialog } from "./McpDialog";
 import { PresetBar } from "./PresetBar";
 import { presetSignature, usePresets, type Preset } from "./presets";
@@ -525,6 +526,7 @@ function App() {
   }
 
   const pending = result.state === "pending";
+  const dark = preferences.settings.theme === "dark";
 
   return (
     <main className="workspace">
@@ -550,15 +552,14 @@ function App() {
           <button className="button subtle-button" type="button" onClick={() => setUtility("history")}>실행 이력</button>
           <button className="button subtle-button" type="button" onClick={() => setUtility("mcp")}>AI 연결 (MCP)</button>
           <div className="workspace-view-controls">
-            <Dropdown
-              label="화면 테마"
-              value={preferences.settings.theme}
+            <IconButton
+              className="subtle-button theme-toggle"
+              icon={dark ? "sun" : "moon"}
+              label="다크 모드"
+              tooltip={dark ? "라이트 모드로 전환" : "다크 모드로 전환"}
+              aria-pressed={dark}
               disabled={preferences.busy}
-              options={[
-                { value: "light", label: "라이트 모드" },
-                { value: "dark", label: "다크 모드" },
-              ]}
-              onChange={(theme) => { void preferences.sync({ kind: "setTheme", theme }); }}
+              onClick={() => { void preferences.sync({ kind: "setTheme", theme: dark ? "light" : "dark" }); }}
             />
             <ZoomControls />
           </div>
@@ -635,7 +636,8 @@ function App() {
                     onClick={() => goTo(() => startDraft({ ...blankEditor, destinationId: suggestedDestination ?? destination?.id ?? null }))}>
                     새 요청
                   </button>
-                  <button className="button secondary-button" disabled={workspace.busy} type="button" onClick={() => { void saveEditor(); }}>요청 저장</button>
+                  <IconButton icon="save" label="요청 저장" className="secondary-button save-button" disabled={workspace.busy}
+                    onClick={() => { void saveEditor(); }} />
                 </div>
                 <span role="status">{draftId ? "임시 요청" : onlyPresetApplied ? "저장된 값 적용" : dirty ? "미저장 변경" : opened ? "저장됨" : ""}</span>
               </div>
@@ -798,6 +800,7 @@ function App() {
         requestAnimationFrame(() => curlButtonRef.current?.focus({ preventScroll: true }));
       }} />}
       {utility === "exchange" && <ExchangeDialog request={requestForUse} environments={preferences.settings.environments}
+        collections={workspace.items.filter(({ kind }) => kind === "collection")}
         activeEnvironmentId={preferences.settings.activeEnvironmentId}
         onDismiss={() => setUtility(null)}
         onReload={async () => { await Promise.all([workspace.reload(), preferences.sync()]); }}

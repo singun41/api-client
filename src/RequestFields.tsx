@@ -1,4 +1,5 @@
 import { HeaderNameInput } from "./HeaderNameInput";
+import { AddButton } from "./IconButton";
 import type { RequestField } from "./http";
 
 export interface EditableField extends RequestField {
@@ -34,14 +35,8 @@ export function RequestFields({ label, prefix, rows, fixedRowId, onChange, error
     <div className="request-fields" role="group" aria-label={label}>
       <div className="field-toolbar">
         <span>{label}</span>
-        <button
-          className="button secondary-button"
-          type="button"
-          aria-label={label + " 추가"}
-          onClick={() => onChange([...rows, toEditableField({ enabled: true, name: "", value: "" })])}
-        >
-          + 추가
-        </button>
+        <AddButton label={label + " 추가"}
+          onClick={() => onChange([...rows, toEditableField({ enabled: true, name: "", value: "" })])} />
       </div>
       {rows.length === 0 && <p className="muted">추가된 항목이 없습니다.</p>}
       {rows.map((row, index) => {

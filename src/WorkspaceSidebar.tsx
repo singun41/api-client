@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Dropdown } from "./Dropdown";
+import { AddButton } from "./IconButton";
 import type { HttpMethod } from "./http";
 import { storageLabel, type useWorkspace, type WorkspaceItem } from "./workspace";
 import { WorkspaceDialog } from "./WorkspaceDialog";
@@ -49,6 +50,22 @@ function storeCollapsed(ids: Set<number>) {
   }
 }
 
+/** 끌기로 인정하기 전까지 포인터가 움직여야 하는 거리(px)입니다. 그보다 짧으면 일반 클릭으로 처리합니다. */
+const dragThreshold = 5;
+/** 접힌 컬렉션·폴더 위에 이만큼(ms) 머물면 펼쳐서 안쪽 폴더에도 놓을 수 있게 합니다. */
+const expandDelay = 600;
+
+type DragState = {
+  id: number;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  active: boolean;
+  target: number | null;
+  hovered: number | null;
+  expandTimer?: number;
+};
+
 type EditorDialog =
   | { kind: "collection" }
   | { kind: "deleteDraft"; draft: DraftItem }
@@ -80,6 +97,15 @@ export function WorkspaceSidebar({
   const [destination, setDestination] = useState("");
   const [environmentChoice, setEnvironmentChoice] = useState<number | "">("");
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [dragging, setDragging] = useState<{ id: number; target: number | null } | null>(null);
+  const [moveStatus, setMoveStatus] = useState("");
+  const drag = useRef<DragState | null>(null);
+  const dragCleanup = useRef<(() => void) | null>(null);
+  const suppressClick = useRef(false);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const latest = useRef({ items, busy });
+  latest.current = { items, busy };
   const revealed = useRef<{ openedId: number | null; selectedId: number | null }>({ openedId: null, selectedId: null });
   const children = new Map<number | null, WorkspaceItem[]>();
   for (const item of items) {
@@ -131,6 +157,129 @@ export function WorkspaceSidebar({
     }
   }, [openedId, selectedId]);
 
+  // 끌던 중 사이드바가 사라지면 창에 남은 이벤트 처리기를 정리합니다.
+  useEffect(() => () => dragCleanup.current?.(), []);
+
+  /** 포인터 아래 항목을 놓을 위치로 바꿉니다. 요청 위에 놓으면 그 요청이 든 컬렉션·폴더로 옮깁니다. */
+  function dropTargetAt(x: number, y: number, dragged: WorkspaceItem) {
+    const row = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-tree-id]");
+    const hovered = latest.current.items.find(({ id }) => id === Number(row?.dataset.treeId));
+    if (!hovered) return { hovered: null, target: null };
+    const target = hovered.kind === "request" ? hovered.parentId : hovered.id;
+    return { hovered: hovered.id, target: target === dragged.parentId ? null : target };
+  }
+
+  function startDrag(event: ReactPointerEvent<HTMLButtonElement>, item: WorkspaceItem) {
+    if (!event.isPrimary || event.button !== 0 || latest.current.busy || drag.current) return;
+    const source = event.currentTarget;
+    drag.current = {
+      id: item.id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+      active: false, target: null, hovered: null,
+    };
+
+    function finish(drop: boolean) {
+      const state = drag.current;
+      dragCleanup.current?.();
+      if (!state?.active) return;
+      // 끌기를 마친 버튼에 뒤따르는 클릭이 요청을 열지 않도록 이번 한 번만 막습니다.
+      suppressClick.current = true;
+      window.setTimeout(() => { suppressClick.current = false; });
+      if (drop && state.target !== null) void moveByDrag(state.id, state.target);
+    }
+
+    function onMove(moved: PointerEvent) {
+      const state = drag.current;
+      if (!state || moved.pointerId !== state.pointerId) return;
+      // 버튼을 뗀 사실을 놓쳤다면(예: 창 밖에서 놓음) 예전 위치로 옮기지 않도록 취소합니다.
+      if ((moved.buttons & 1) === 0) {
+        finish(false);
+        return;
+      }
+      if (!state.active) {
+        if (Math.hypot(moved.clientX - state.startX, moved.clientY - state.startY) < dragThreshold) return;
+        state.active = true;
+        try { source.setPointerCapture(state.pointerId); } catch { /* 이미 놓은 포인터는 잡을 수 없습니다. */ }
+        document.body.classList.add("tree-dragging");
+      }
+      moved.preventDefault();
+      const ghost = ghostRef.current;
+      if (ghost) ghost.style.transform = `translate(${moved.clientX + 14}px, ${moved.clientY + 10}px)`;
+      autoScroll(moved.clientY);
+      const { hovered, target } = dropTargetAt(moved.clientX, moved.clientY, item);
+      if (hovered !== state.hovered) {
+        window.clearTimeout(state.expandTimer);
+        state.expandTimer = undefined;
+        const hoveredItem = latest.current.items.find(({ id }) => id === hovered);
+        if (hoveredItem && hoveredItem.kind !== "request") {
+          state.expandTimer = window.setTimeout(() => {
+            updateCollapsed((next) => { next.delete(hoveredItem.id); });
+          }, expandDelay);
+        }
+      }
+      state.hovered = hovered;
+      state.target = target;
+      setDragging((current) => current?.id === state.id && current.target === target ? current : { id: state.id, target });
+    }
+
+    const onUp = (up: PointerEvent) => { if (up.pointerId === drag.current?.pointerId) finish(true); };
+    const onCancel = (cancel: PointerEvent) => { if (cancel.pointerId === drag.current?.pointerId) finish(false); };
+    // 끄는 중에 새 클릭이 들어오면 놓기를 놓친 것이므로 취소합니다. 끌기를 시작한 바로 그 이벤트는 아직 active가 아닙니다.
+    const onDown = () => { if (drag.current?.active) finish(false); };
+    const onBlur = () => finish(false);
+    const onKey = (key: KeyboardEvent) => {
+      if (key.key !== "Escape" || !drag.current?.active) return;
+      key.preventDefault();
+      key.stopPropagation();
+      finish(false);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("blur", onBlur);
+    dragCleanup.current = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("blur", onBlur);
+      window.clearTimeout(drag.current?.expandTimer);
+      try { source.releasePointerCapture(event.pointerId); } catch { /* 이미 풀린 포인터입니다. */ }
+      document.body.classList.remove("tree-dragging");
+      drag.current = null;
+      dragCleanup.current = null;
+      setDragging(null);
+    };
+  }
+
+  /** 목록 위·아래 끝 근처에서는 끌면서 스크롤합니다. */
+  function autoScroll(y: number) {
+    const tree = treeRef.current;
+    if (!tree) return;
+    const { top, bottom } = tree.getBoundingClientRect();
+    if (y < top + 28) tree.scrollTop -= 12;
+    else if (y > bottom - 28) tree.scrollTop += 12;
+  }
+
+  async function moveByDrag(id: number, parentId: number) {
+    const item = items.find((candidate) => candidate.id === id);
+    const destination = items.find((candidate) => candidate.id === parentId);
+    if (!item || !destination) return;
+    setMoveStatus("");
+    if (!await change({ kind: "move", id, parentId })) return;
+    // 옮긴 요청이 보이도록 새 위치와 그 상위 항목을 펼칩니다.
+    updateCollapsed((next) => {
+      for (let current: WorkspaceItem | undefined = destination; current;) {
+        next.delete(current.id);
+        const parent: number | null = current.parentId;
+        current = parent === null ? undefined : items.find((candidate) => candidate.id === parent);
+      }
+    });
+    setMoveStatus("‘" + item.name + "’ 요청을 ‘" + storageLabel(destination, items) + "’(으)로 옮겼습니다.");
+  }
+
   function renderBranch(parentId: number | null): ReactNode {
     const branch = children.get(parentId);
     if (!branch) return null;
@@ -144,7 +293,7 @@ export function WorkspaceSidebar({
           const requests = container && !expanded ? descendants(item.id).filter(({ kind }) => kind === "request").length : 0;
           const environment = item.kind === "collection" ? environmentOf(item) : undefined;
           return (
-            <li key={item.id}>
+            <li key={item.id} data-dragging={dragging?.id === item.id || undefined}>
               <div className="tree-row">
                 {container && (count > 0 ? (
                   <button
@@ -167,7 +316,13 @@ export function WorkspaceSidebar({
                   aria-pressed={selectedId === item.id}
                   className="tree-item"
                   data-kind={item.kind}
-                  onClick={() => onSelect(item)}
+                  data-tree-id={item.id}
+                  data-drop-target={dragging?.target === item.id || undefined}
+                  onPointerDown={item.kind === "request" ? (event) => startDrag(event, item) : undefined}
+                  onClick={() => {
+                    if (suppressClick.current) return;
+                    onSelect(item);
+                  }}
                 >
                   {item.definition && <span className="tree-method" data-http-method={item.definition.request.method}>{item.definition.request.method}</span>}
                   <span>{item.name}</span>
@@ -256,11 +411,9 @@ export function WorkspaceSidebar({
     <aside className="workspace-sidebar" aria-label="컬렉션">
       <div className="sidebar-heading">
         <h2>컬렉션</h2>
-        <button className="button secondary-button" type="button" aria-label="컬렉션 추가" disabled={busy} onClick={() => open({ kind: "collection" })}>
-          추가
-        </button>
+        <AddButton label="컬렉션 추가" disabled={busy} onClick={() => open({ kind: "collection" })} />
       </div>
-      <div className="sidebar-tree">
+      <div className="sidebar-tree" ref={treeRef}>
         {drafts.length > 0 && (
           <section className="sidebar-drafts" aria-labelledby="drafts-heading">
             <h3 id="drafts-heading">임시 요청</h3>
@@ -309,6 +462,18 @@ export function WorkspaceSidebar({
           <IconAction icon="delete" label="삭제" danger disabled={busy} onClick={() => open({ kind: "delete", item: selected })} />
         </div>
       )}
+      <p className="visually-hidden" role="status">{moveStatus}</p>
+      {dragging && (() => {
+        const item = items.find(({ id }) => id === dragging.id);
+        const target = items.find(({ id }) => id === dragging.target);
+        return item && (
+          <div className="tree-drag-ghost" ref={ghostRef} aria-hidden="true" style={{ transform: "translate(-9999px, -9999px)" }}>
+            {item.definition && <span className="tree-method" data-http-method={item.definition.request.method}>{item.definition.request.method}</span>}
+            <span>{item.name}</span>
+            <span className="tree-drag-destination">{target ? "→ " + storageLabel(target, items) : "놓을 위치로 끌어 오세요"}</span>
+          </div>
+        );
+      })()}
       {error && !dialog && (
         <div className="sidebar-error">
           <p role="alert">{error}</p>

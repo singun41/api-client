@@ -1,5 +1,6 @@
 import { assertionKinds, type Assertion, type AssertionResult } from "./assertions";
 import { Dropdown } from "./Dropdown";
+import { AddButton } from "./IconButton";
 
 const placeholders = {
   status: "200",
@@ -21,14 +22,8 @@ export function AssertionEditor({ tests, onChange }: {
     <div role="group" aria-label="응답 검증 조건">
       <div className="field-toolbar">
         <span>응답 검증 조건</span>
-        <button
-          className="button secondary-button"
-          type="button"
-          aria-label="테스트 조건 추가"
-          onClick={() => onChange([...tests, { kind: "status", target: "", expected: "200" }])}
-        >
-          + 추가
-        </button>
+        <AddButton label="테스트 조건 추가"
+          onClick={() => onChange([...tests, { kind: "status", target: "", expected: "200" }])} />
       </div>
       {tests.length === 0 && <p className="muted">추가된 테스트가 없습니다.</p>}
       <div className="assertion-list">

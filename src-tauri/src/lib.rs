@@ -353,6 +353,7 @@ pub fn run() {
             workspace::load_workspace,
             workspace::exchange::export_exchange,
             workspace::exchange::import_exchange,
+            workspace::exchange::preview_exchange,
             workspace::change_workspace,
             presets::load_presets,
             presets::change_presets,

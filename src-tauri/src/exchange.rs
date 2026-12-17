@@ -88,8 +88,11 @@ fn children(index: &mut HashMap<Option<i64>, Vec<Item>>, parent: i64) -> StoreRe
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum EnvironmentSelection {
     None,
-    All,
-    One { id: i64 },
+    /// 내보내는 컬렉션에 지정된 환경만 담습니다.
+    Linked,
+    One {
+        id: i64,
+    },
 }
 
 /// `secrets`가 있으면 비밀 변수의 값을 키체인에서 읽어 함께 담습니다.
@@ -138,18 +141,39 @@ fn environment_names(db: &Connection) -> StoreResult<Vec<(i64, String)>> {
         .map_err(storage_error)
 }
 
+/// `only`이 있으면 그 ID의 컬렉션만 저장된 순서대로 담습니다. 없으면 모든 컬렉션을 담습니다.
 fn archive(
     db: &Connection,
     selection: &EnvironmentSelection,
     secrets: Option<&dyn CredentialStore>,
+    only: Option<&[i64]>,
 ) -> StoreResult<Archive> {
     let mut index = HashMap::<_, Vec<_>>::new();
     for item in items(db)? {
         index.entry(item.parent_id).or_default().push(item);
     }
     let names_by_id: HashMap<i64, String> = environment_names(db)?.into_iter().collect();
+    let roots = index.remove(&None).unwrap_or_default();
+    if let Some(ids) = only {
+        if ids
+            .iter()
+            .any(|id| !roots.iter().any(|item| item.id == *id))
+        {
+            return Err("선택한 컬렉션을 찾을 수 없습니다. 목록을 다시 확인하세요.".into());
+        }
+    }
     let mut collections = Vec::new();
-    for item in index.remove(&None).unwrap_or_default() {
+    let mut linked = HashSet::new();
+    for item in roots {
+        if only.is_some_and(|ids| !ids.contains(&item.id)) {
+            continue;
+        }
+        if let Some(id) = item
+            .environment_id
+            .filter(|id| names_by_id.contains_key(id))
+        {
+            linked.insert(id);
+        }
         collections.push(Collection {
             name: item.name,
             environment: item
@@ -160,7 +184,10 @@ fn archive(
     }
     let selected: Vec<(i64, String)> = match selection {
         EnvironmentSelection::None => Vec::new(),
-        EnvironmentSelection::All => environment_names(db)?,
+        EnvironmentSelection::Linked => environment_names(db)?
+            .into_iter()
+            .filter(|(id, _)| linked.contains(id))
+            .collect(),
         &EnvironmentSelection::One { id } => vec![(
             id,
             db.query_row("SELECT name FROM environments WHERE id=?1", [id], |row| {
@@ -235,26 +262,7 @@ fn insert_entries(db: &Connection, parent: i64, entries: Vec<Entry>) -> StoreRes
     Ok(())
 }
 
-/// 파일에 비밀값이 들어 있으면 키체인에 저장합니다. 가져오기에 실패하면 새로 저장한 비밀값을 지웁니다.
-fn restore(db: &mut Connection, credentials: &impl CredentialStore, text: &str) -> StoreResult<()> {
-    let mut created = Vec::new();
-    let outcome = restore_data(db, credentials, text, &mut created);
-    if outcome.is_err() {
-        for id in created {
-            if credentials.remove(&id).is_err() {
-                let _ = queue_cleanup(db, &id);
-            }
-        }
-    }
-    outcome
-}
-
-fn restore_data(
-    db: &mut Connection,
-    credentials: &impl CredentialStore,
-    text: &str,
-    created: &mut Vec<String>,
-) -> StoreResult<()> {
+fn parse(text: &str) -> StoreResult<Archive> {
     #[derive(Deserialize)]
     struct Version {
         version: u32,
@@ -273,7 +281,145 @@ fn restore_data(
     {
         return Err("지원하지 않는 JSON 교환 버전입니다.".into());
     }
-    let data: Archive = serde_json::from_str(text).map_err(invalid)?;
+    serde_json::from_str(text).map_err(invalid)
+}
+
+/// 가져올 항목을 고르는 창에 보여 줄 파일 내용 요약입니다.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Preview {
+    collections: Vec<CollectionSummary>,
+    environments: Vec<EnvironmentSummary>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct CollectionSummary {
+    name: String,
+    environment: Option<String>,
+    requests: usize,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct EnvironmentSummary {
+    name: String,
+    variables: usize,
+    /// 비밀 변수의 수와, 그중 값이 들어 있는 수입니다.
+    secrets: usize,
+    secret_values: usize,
+}
+
+fn count_requests(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Folder { entries, .. } => count_requests(entries),
+            Entry::Request { .. } => 1,
+        })
+        .sum()
+}
+
+fn preview(text: &str) -> StoreResult<Preview> {
+    let data = parse(text)?;
+    Ok(Preview {
+        collections: data
+            .collections
+            .into_iter()
+            .map(|collection| CollectionSummary {
+                requests: count_requests(&collection.entries),
+                name: collection.name,
+                environment: collection.environment,
+            })
+            .collect(),
+        environments: data
+            .environments
+            .into_iter()
+            .map(|env| EnvironmentSummary {
+                variables: env.variables.len(),
+                secrets: env
+                    .variables
+                    .iter()
+                    .filter(|variable| matches!(variable, Variable::Secret { .. }))
+                    .count(),
+                secret_values: env
+                    .variables
+                    .iter()
+                    .filter(|variable| matches!(variable, Variable::Secret { value: Some(_), .. }))
+                    .count(),
+                name: env.name,
+            })
+            .collect(),
+    })
+}
+
+/// 파일의 컬렉션과 환경 중 가져올 항목의 순번입니다(0부터).
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ImportSelection {
+    collections: Vec<usize>,
+    environments: Vec<usize>,
+}
+
+/// `selection`이 없으면 파일의 모든 항목을 가져옵니다.
+/// 파일에 비밀값이 들어 있으면 키체인에 저장합니다. 가져오기에 실패하면 새로 저장한 비밀값을 지웁니다.
+fn restore(
+    db: &mut Connection,
+    credentials: &impl CredentialStore,
+    text: &str,
+    selection: Option<&ImportSelection>,
+) -> StoreResult<()> {
+    let mut created = Vec::new();
+    let outcome = restore_data(db, credentials, text, selection, &mut created);
+    if outcome.is_err() {
+        for id in created {
+            if credentials.remove(&id).is_err() {
+                let _ = queue_cleanup(db, &id);
+            }
+        }
+    }
+    outcome
+}
+
+fn restore_data(
+    db: &mut Connection,
+    credentials: &impl CredentialStore,
+    text: &str,
+    selection: Option<&ImportSelection>,
+    created: &mut Vec<String>,
+) -> StoreResult<()> {
+    let mut data = parse(text)?;
+    if let Some(selection) = selection {
+        if selection.collections.is_empty() && selection.environments.is_empty() {
+            return Err("가져올 컬렉션이나 환경을 선택하세요.".into());
+        }
+        if selection
+            .collections
+            .iter()
+            .any(|&i| i >= data.collections.len())
+            || selection
+                .environments
+                .iter()
+                .any(|&i| i >= data.environments.len())
+        {
+            return Err("선택한 항목이 파일에 없습니다. 파일을 다시 선택하세요.".into());
+        }
+        let keep = |indices: &[usize], i: &usize| indices.contains(i);
+        data.collections = data
+            .collections
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| keep(&selection.collections, i))
+            .map(|(_, collection)| collection)
+            .collect();
+        data.environments = data
+            .environments
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| keep(&selection.environments, i))
+            .map(|(_, env)| env)
+            .collect();
+    }
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage_error)?;
@@ -343,27 +489,43 @@ fn restore_data(
 }
 
 #[tauri::command]
-pub(crate) async fn import_exchange(app: AppHandle, text: String) -> StoreResult<()> {
+pub(crate) fn preview_exchange(text: String) -> StoreResult<Preview> {
+    preview(&text)
+}
+
+#[tauri::command]
+pub(crate) async fn import_exchange(
+    app: AppHandle,
+    text: String,
+    selection: Option<ImportSelection>,
+) -> StoreResult<()> {
     let credentials = SystemCredentialStore::new(&app.config().identifier);
     tauri::async_runtime::spawn_blocking(move || {
-        restore(&mut connect(&db_path(&app)?)?, &credentials, &text)
+        restore(
+            &mut connect(&db_path(&app)?)?,
+            &credentials,
+            &text,
+            selection.as_ref(),
+        )
     })
     .await
     .map_err(storage_error)?
 }
 
+/// `collections`가 없으면 모든 컬렉션을 내보냅니다.
 #[tauri::command]
 pub(crate) async fn export_exchange(
     app: AppHandle,
     environments: EnvironmentSelection,
     include_secrets: bool,
+    collections: Option<Vec<i64>>,
 ) -> StoreResult<String> {
     let credentials = SystemCredentialStore::new(&app.config().identifier);
     tauri::async_runtime::spawn_blocking(move || {
         let mut db = connect(&db_path(&app)?)?;
         let tx = db.transaction().map_err(storage_error)?;
         let secrets: Option<&dyn CredentialStore> = include_secrets.then_some(&credentials);
-        let data = archive(&tx, &environments, secrets)?;
+        let data = archive(&tx, &environments, secrets, collections.as_deref())?;
         let stamp: String = tx
             .query_row(
                 "SELECT strftime('%Y%m%d%H%M%S','now','localtime')",
@@ -411,13 +573,13 @@ mod tests {
     fn round_trip_into_fresh_store_preserves_order_and_omits_secret_identifiers() {
         let mut db = connect(Path::new(":memory:")).unwrap();
         let sample = sample();
-        restore(&mut db, &Vault::default(), &sample.to_string()).unwrap();
+        restore(&mut db, &Vault::default(), &sample.to_string(), None).unwrap();
         db.execute(
             "UPDATE environment_variables SET secret_id='private-keychain-id' WHERE name='token'",
             [],
         )
         .unwrap();
-        let exported = serde_json::to_value(archive(&db, &one(1), None).unwrap()).unwrap();
+        let exported = serde_json::to_value(archive(&db, &one(1), None, None).unwrap()).unwrap();
         assert_eq!(exported, sample);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fresh.sqlite3");
@@ -425,19 +587,20 @@ mod tests {
             &mut connect(&path).unwrap(),
             &Vault::default(),
             &exported.to_string(),
+            None,
         )
         .unwrap();
         let mut fresh = connect(&path).unwrap();
         assert_eq!(
-            serde_json::to_value(archive(&fresh, &one(1), None).unwrap()).unwrap(),
+            serde_json::to_value(archive(&fresh, &one(1), None, None).unwrap()).unwrap(),
             sample
         );
         let token = crate::settings::variable(&fresh, 1, "token")
             .unwrap()
             .unwrap();
         assert!(token.secret_id.is_none() && token.value.is_none());
-        restore(&mut fresh, &Vault::default(), &exported.to_string()).unwrap();
-        let copied = archive(&fresh, &one(2), None).unwrap();
+        restore(&mut fresh, &Vault::default(), &exported.to_string(), None).unwrap();
+        let copied = archive(&fresh, &one(2), None, None).unwrap();
         assert_eq!(copied.collections[1].name, "Demo (2)");
         assert_eq!(copied.environments[0].name, "Local (2)");
         assert_eq!(
@@ -446,31 +609,34 @@ mod tests {
             "가져온 컬렉션은 기존 환경이 아니라 함께 가져온 환경에 연결됩니다"
         );
         assert!(
-            archive(&fresh, &EnvironmentSelection::None, None)
+            archive(&fresh, &EnvironmentSelection::None, None, None)
                 .unwrap()
                 .environments
                 .is_empty()
         );
-        let all = serde_json::to_value(archive(&fresh, &EnvironmentSelection::All, None).unwrap())
-            .unwrap();
+        // 두 컬렉션이 각각 원래 환경과 함께 가져온 환경을 가리키므로 둘 다 담깁니다.
+        let linked = serde_json::to_value(
+            archive(&fresh, &EnvironmentSelection::Linked, None, None).unwrap(),
+        )
+        .unwrap();
         let mut renamed = sample["environments"][0].clone();
         renamed["name"] = json!("Local (2)");
         assert_eq!(
-            all["environments"],
+            linked["environments"],
             json!([sample["environments"][0], renamed])
         );
-        assert!(archive(&fresh, &one(99), None).is_err());
+        assert!(archive(&fresh, &one(99), None, None).is_err());
     }
 
     #[test]
     fn collection_environment_falls_back_to_existing_environment_by_name() {
         let mut db = connect(Path::new(":memory:")).unwrap();
-        restore(&mut db, &Vault::default(), &sample().to_string()).unwrap();
+        restore(&mut db, &Vault::default(), &sample().to_string(), None).unwrap();
         let file = json!({"version":1,"environments":[],"collections":[
             {"name":"Existing","environment":"Local","entries":[]},
             {"name":"Missing","environment":"Nowhere","entries":[]},
             {"name":"Plain","entries":[]}]});
-        restore(&mut db, &Vault::default(), &file.to_string()).unwrap();
+        restore(&mut db, &Vault::default(), &file.to_string(), None).unwrap();
         let environments: HashMap<_, _> = items(&db)
             .unwrap()
             .into_iter()
@@ -481,7 +647,8 @@ mod tests {
         assert_eq!(environments["Missing"], None);
         assert_eq!(environments["Plain"], None);
         let exported =
-            serde_json::to_value(archive(&db, &EnvironmentSelection::None, None).unwrap()).unwrap();
+            serde_json::to_value(archive(&db, &EnvironmentSelection::None, None, None).unwrap())
+                .unwrap();
         assert_eq!(
             exported["collections"][3],
             json!({"name":"Plain","entries":[]})
@@ -492,7 +659,7 @@ mod tests {
     fn invalid_imports_do_not_partially_modify_existing_data() {
         let mut db = connect(Path::new(":memory:")).unwrap();
         let original = sample();
-        restore(&mut db, &Vault::default(), &original.to_string()).unwrap();
+        restore(&mut db, &Vault::default(), &original.to_string(), None).unwrap();
         let mut bad = original.clone();
         bad["collections"][0]["entries"][1]["request"]["auth"]["token"] = json!("literal-token");
         for invalid in [
@@ -501,9 +668,9 @@ mod tests {
             json!({"version":1}).to_string(),
             bad.to_string(),
         ] {
-            assert!(restore(&mut db, &Vault::default(), &invalid).is_err());
+            assert!(restore(&mut db, &Vault::default(), &invalid, None).is_err());
             assert_eq!(
-                serde_json::to_value(archive(&db, &one(1), None).unwrap()).unwrap(),
+                serde_json::to_value(archive(&db, &one(1), None, None).unwrap()).unwrap(),
                 original
             );
             assert!(!crate::settings::environment_exists(&db, 2).unwrap());
@@ -514,7 +681,7 @@ mod tests {
     fn secret_values_are_exported_only_on_request_and_imported_into_the_keychain() {
         let mut db = connect(Path::new(":memory:")).unwrap();
         let vault = Vault::default();
-        restore(&mut db, &vault, &sample().to_string()).unwrap();
+        restore(&mut db, &vault, &sample().to_string(), None).unwrap();
         vault.write("token-id", "real-token").unwrap();
         db.execute(
             "UPDATE environment_variables SET secret_id='token-id' WHERE name='token'",
@@ -525,10 +692,10 @@ mod tests {
             serde_json::to_value(&archive.environments[0].variables[1]).unwrap()
         };
         assert_eq!(
-            secret(&archive(&db, &one(1), None).unwrap()),
+            secret(&archive(&db, &one(1), None, None).unwrap()),
             json!({"kind":"secret","name":"token"})
         );
-        let full = archive(&db, &one(1), Some(&vault)).unwrap();
+        let full = archive(&db, &one(1), Some(&vault), None).unwrap();
         assert_eq!(
             secret(&full),
             json!({"kind":"secret","name":"token","value":"real-token"})
@@ -537,7 +704,7 @@ mod tests {
         let fresh_vault = Vault::default();
         let mut fresh = connect(Path::new(":memory:")).unwrap();
         let text = serde_json::to_string(&full).unwrap();
-        restore(&mut fresh, &fresh_vault, &text).unwrap();
+        restore(&mut fresh, &fresh_vault, &text, None).unwrap();
         let token = crate::settings::variable(&fresh, 1, "token")
             .unwrap()
             .unwrap();
@@ -553,7 +720,178 @@ mod tests {
         // 가져오기가 실패하면 새로 저장한 비밀값을 남기지 않습니다.
         let mut bad: serde_json::Value = serde_json::from_str(&text).unwrap();
         bad["collections"][0]["entries"][1]["request"]["auth"]["token"] = json!("literal-token");
-        assert!(restore(&mut fresh, &fresh_vault, &bad.to_string()).is_err());
+        assert!(restore(&mut fresh, &fresh_vault, &bad.to_string(), None).is_err());
         assert_eq!(fresh_vault.values.borrow().len(), 1);
+    }
+
+    fn two_collections() -> serde_json::Value {
+        let mut file = sample();
+        file["collections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"Other","entries":[]}));
+        file["environments"].as_array_mut().unwrap().push(
+            json!({"name":"Remote","variables":[{"kind":"secret","name":"key","value":"remote-key"}]}),
+        );
+        file
+    }
+
+    #[test]
+    fn preview_summarizes_collections_and_environments() {
+        let summary = preview(&two_collections().to_string()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap(),
+            json!({
+                "collections":[
+                    {"name":"Demo","environment":"Local","requests":2},
+                    {"name":"Other","environment":null,"requests":0}],
+                "environments":[
+                    {"name":"Local","variables":2,"secrets":1,"secretValues":0},
+                    {"name":"Remote","variables":1,"secrets":1,"secretValues":1}]
+            })
+        );
+        assert!(preview(&json!({"version":2}).to_string()).is_err());
+    }
+
+    #[test]
+    fn import_keeps_only_selected_collections_and_environments() {
+        let mut db = connect(Path::new(":memory:")).unwrap();
+        let vault = Vault::default();
+        let selection = ImportSelection {
+            collections: vec![1],
+            environments: vec![0],
+        };
+        restore(
+            &mut db,
+            &vault,
+            &two_collections().to_string(),
+            Some(&selection),
+        )
+        .unwrap();
+        let names: Vec<_> = items(&db)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.name)
+            .collect();
+        assert_eq!(names, ["Other"]);
+        let local = archive(&db, &one(1), None, None).unwrap();
+        assert_eq!(local.environments[0].name, "Local");
+        assert!(
+            !crate::settings::environment_exists(&db, 2).unwrap(),
+            "선택하지 않은 Remote 환경은 가져오지 않습니다"
+        );
+        assert!(
+            vault.values.borrow().is_empty(),
+            "선택하지 않은 환경의 비밀값은 키체인에 저장하지 않습니다"
+        );
+
+        // 함께 가져오지 않은 환경은 같은 이름의 기존 환경에 연결합니다.
+        let selection = ImportSelection {
+            collections: vec![0],
+            environments: vec![],
+        };
+        restore(
+            &mut db,
+            &vault,
+            &two_collections().to_string(),
+            Some(&selection),
+        )
+        .unwrap();
+        let demo = items(&db)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.name == "Demo")
+            .unwrap();
+        assert_eq!(demo.environment_id, Some(1));
+
+        for invalid in [
+            ImportSelection::default(),
+            ImportSelection {
+                collections: vec![2],
+                environments: vec![],
+            },
+        ] {
+            assert!(
+                restore(
+                    &mut db,
+                    &vault,
+                    &two_collections().to_string(),
+                    Some(&invalid)
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(
+            items(&db)
+                .unwrap()
+                .iter()
+                .filter(|item| item.parent_id.is_none())
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn export_includes_only_selected_collections() {
+        let mut db = connect(Path::new(":memory:")).unwrap();
+        restore(
+            &mut db,
+            &Vault::default(),
+            &two_collections().to_string(),
+            None,
+        )
+        .unwrap();
+        let roots: Vec<_> = items(&db)
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.parent_id.is_none())
+            .map(|item| item.id)
+            .collect();
+        let only_other =
+            archive(&db, &EnvironmentSelection::None, None, Some(&roots[1..])).unwrap();
+        assert_eq!(
+            serde_json::to_value(&only_other.collections).unwrap(),
+            json!([{"name":"Other","entries":[]}])
+        );
+        let reversed = [roots[1], roots[0]];
+        let both = archive(&db, &EnvironmentSelection::None, None, Some(&reversed)).unwrap();
+        assert_eq!(
+            both.collections
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Demo", "Other"],
+            "선택 순서와 관계없이 저장된 순서를 따릅니다"
+        );
+        assert!(archive(&db, &EnvironmentSelection::None, None, Some(&[999])).is_err());
+
+        // 컬렉션에 지정된 환경만 고르면, 내보내는 컬렉션이 가리키는 환경만 담깁니다.
+        let names = |archive: Archive| -> Vec<String> {
+            archive
+                .environments
+                .into_iter()
+                .map(|env| env.name)
+                .collect()
+        };
+        let linked = |only: &[i64]| {
+            names(archive(&db, &EnvironmentSelection::Linked, None, Some(only)).unwrap())
+        };
+        assert_eq!(linked(&roots[..1]), ["Local"]);
+        assert!(
+            linked(&roots[1..]).is_empty(),
+            "환경을 지정하지 않은 컬렉션만 내보내면 환경이 없습니다"
+        );
+        assert!(linked(&[]).is_empty());
+        assert_eq!(
+            names(archive(&db, &EnvironmentSelection::Linked, None, None).unwrap()),
+            ["Local"],
+            "어느 컬렉션도 가리키지 않는 Remote 환경은 빠집니다"
+        );
+        let folder = items(&db)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.name == "Folder")
+            .unwrap();
+        assert!(archive(&db, &EnvironmentSelection::None, None, Some(&[folder.id])).is_err());
     }
 }
